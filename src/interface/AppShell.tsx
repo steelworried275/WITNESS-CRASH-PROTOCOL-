@@ -11,6 +11,7 @@ import { loadProfile, saveProfile } from './profileStore';
 import IncidentOverlay from './screens/IncidentOverlay';
 import ProfileScreen from './screens/ProfileScreen';
 import TripScreen from './screens/TripScreen';
+import { startSensors } from '../sensors';
 import { useIncidentFlow } from './useIncidentFlow';
 import { Button, colors, styles } from './ui';
 
@@ -47,6 +48,7 @@ export default function AppShell({ api: providedApi }: { api?: IncidentApi }) {
   }, []);
 
   const flow = useIncidentFlow({ api, observations, profile, dashcam, tripActive });
+  useEffect(() => startSensors(), []);
 
   // Bouton retour d'Android : revient à l'écran de trajet au lieu de quitter l'application.
   useEffect(() => {
