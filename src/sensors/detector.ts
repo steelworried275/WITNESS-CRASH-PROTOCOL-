@@ -27,6 +27,14 @@ export const MIN_SLOWDOWN_KMH = 5;
 export const MIN_SLOWDOWN_RATIO = 0.25;
 // Une fois un événement confirmé, bloquer toute nouvelle détection pendant 30 s.
 export const COOLDOWN_MS = 30_000;
+// Choc très violent en roulant alors que le GPS ne répond plus (téléphone projeté, antenne perdue) :
+// on le traite comme grave sans attendre la confirmation GPS. Le compte à rebours permet d'annuler,
+// alors qu'un accident grave manqué ne se rattrape pas. À étalonner sur téléphone.
+export const SEVERE_WITHOUT_GPS_PEAK_G = 6;
+// Choc reçu à l'arrêt (par exemple percuté à un feu rouge) : signalé comme mineur, ce qui demande
+// toujours la confirmation du conducteur. Plus exigeant qu'en roulant pour écarter un téléphone qui tombe.
+export const STOPPED_IMPACT_PEAK_G = 3;
+export const STOPPED_IMPACT_DURATION_MS = 100;
 
 export type MotionSample = { at: number; linearG: number };
 
@@ -52,9 +60,33 @@ export function createCollisionDetector() {
     const shock = candidate;
     candidate = undefined;
     const duration = shock.lastHighAt - shock.at;
-    if (!shock.complete || duration < MIN_SHOCK_DURATION_MS || !shock.after) return null;
+    if (!shock.complete || duration < MIN_SHOCK_DURATION_MS) return null;
 
     const speedBeforeKmh = shock.before.speedKmh;
+    const event = (severity: CollisionEvent['severity']): CollisionEvent => {
+      cooldownUntil = at + COOLDOWN_MS;
+      return {
+        severity,
+        detectedAt: shock.at,
+        peakG: shock.peakG,
+        speedBeforeKmh,
+        location: shock.after?.location ?? shock.before.location,
+      };
+    };
+
+    // Véhicule à l'arrêt : seul un choc fort et prolongé compte, et seulement comme mineur.
+    if (speedBeforeKmh < MIN_MOVING_SPEED_KMH) {
+      return shock.peakG >= STOPPED_IMPACT_PEAK_G && duration >= STOPPED_IMPACT_DURATION_MS
+        ? event('minor')
+        : null;
+    }
+    // GPS perdu après le choc : seul un choc très violent à vitesse de route est retenu.
+    if (!shock.after) {
+      return shock.peakG >= SEVERE_WITHOUT_GPS_PEAK_G && speedBeforeKmh >= SEVERE_SPEED_BEFORE_KMH
+        ? event('severe')
+        : null;
+    }
+
     const speedAfterKmh = shock.after.speedKmh;
     const slowdown = speedBeforeKmh - speedAfterKmh;
     const severe = shock.peakG >= SEVERE_PEAK_G
@@ -67,15 +99,7 @@ export function createCollisionDetector() {
       && shock.peakG < SEVERE_PEAK_G
       && duration >= LOW_SPEED_SHOCK_DURATION_MS;
     if (!severe && !slowing && !lowSpeed) return null;
-
-    cooldownUntil = at + COOLDOWN_MS;
-    return {
-      severity: severe ? 'severe' : 'minor',
-      detectedAt: shock.at,
-      peakG: shock.peakG,
-      speedBeforeKmh,
-      location: shock.after.location ?? shock.before.location,
-    };
+    return event(severe ? 'severe' : 'minor');
   }
 
   return {
@@ -105,7 +129,8 @@ export function createCollisionDetector() {
       for (const speed of speeds) {
         if (speed.at < at && at - speed.at <= MAX_SPEED_AGE_MS) before = speed;
       }
-      if (!before || before.speedKmh < MIN_MOVING_SPEED_KMH) return event;
+      // Sans vitesse récente, impossible de juger : on n'invente rien. À l'arrêt, le choc reste candidat.
+      if (!before) return event;
       candidate = { at, lastHighAt: at, peakG: linearG, complete: false, before };
       return event;
     },

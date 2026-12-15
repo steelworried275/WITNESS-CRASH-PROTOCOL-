@@ -59,8 +59,27 @@ test('pothole or speed bump at 50 km/h: a shock without slowdown emits nothing',
   }
 });
 
-test('phone dropped while parked emits nothing, even for a long rebound', () => {
-  assert.deepEqual(trace({ shocks: [{ at: 4_000, duration: 160, g: 6 }], speed: () => 0 }), []);
+test('phone dropped while parked: a short or moderate impact emits nothing', () => {
+  assert.deepEqual(trace({ shocks: [{ at: 4_000, duration: 60, g: 8 }], speed: () => 0 }), []);
+  assert.deepEqual(trace({ shocks: [{ at: 4_000, duration: 160, g: 2.5 }], speed: () => 0 }), []);
+});
+
+test('hit while stopped (red light): a strong, sustained impact emits one minor event', () => {
+  const events = trace({ shocks: [{ at: 4_000, duration: 120, g: 3.5 }], speed: () => 0 });
+  assert.deepEqual(events, [{ severity: 'minor', detectedAt: 4_000, peakG: 3.5, speedBeforeKmh: 0, location }]);
+  // Même sans point GPS après le choc : à l'arrêt, la vitesse d'avant suffit.
+  assert.equal(trace({ shocks: [{ at: 4_000, duration: 120, g: 3.5 }], speed: () => 0, gps: at => at <= 4_000 }).length, 1);
+});
+
+test('severe crash that cuts the GPS: a very violent shock at road speed is still severe', () => {
+  const events = trace({ shocks: [{ at: 4_000, duration: 120, g: 7 }], gps: at => at <= 4_000 });
+  assert.deepEqual(events, [{ severity: 'severe', detectedAt: 4_000, peakG: 7, speedBeforeKmh: 50, location }]);
+});
+
+test('GPS lost after a shock: moderate shocks, low speeds or unknown speed emit nothing', () => {
+  assert.deepEqual(trace({ shocks: [{ at: 4_000, duration: 120, g: 5 }], gps: at => at <= 4_000 }), []);
+  assert.deepEqual(trace({ shocks: [{ at: 4_000, duration: 120, g: 7 }], speed: () => 20, gps: at => at <= 4_000 }), []);
+  assert.deepEqual(trace({ shocks: [{ at: 4_000, duration: 120, g: 7 }], gps: () => false }), []);
 });
 
 test('phone dropped or knocked at constant speed: narrow spikes emit nothing', () => {
