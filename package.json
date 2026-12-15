@@ -12,6 +12,7 @@
   "engines": { "node": ">=22.13.0" },
   "dependencies": {
     "expo": "~55.0.0",
+    "expo-audio": "~55.0.0",
     "expo-dev-client": "~55.0.0",
     "expo-file-system": "~55.0.0",
     "expo-keep-awake": "~55.0.0",

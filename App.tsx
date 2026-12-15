@@ -1,5 +1,5 @@
-import VideoScreen from './src/video/VideoScreen';
+import AppShell from './src/interface/AppShell';
 
 export default function App() {
-  return <VideoScreen />;
+  return <AppShell />;
 }
