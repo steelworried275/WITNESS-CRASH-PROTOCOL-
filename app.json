@@ -1,0 +1,16 @@
+{
+  "expo": {
+    "name": "Witness",
+    "slug": "witness-camera-video",
+    "version": "1.0.0",
+    "platforms": ["android"],
+    "orientation": "portrait",
+    "scheme": "witness-video",
+    "android": {
+      "package": "com.witness.camera",
+      "permissions": ["android.permission.CAMERA"],
+      "blockedPermissions": ["android.permission.RECORD_AUDIO"],
+      "allowBackup": false
+    }
+  }
+}
