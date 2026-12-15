@@ -1,0 +1,69 @@
+name: APK Android
+
+# Construit une application Android installable (.apk) sur les serveurs de GitHub,
+# sans compte Expo ni Android Studio. L'APK contient tout le code JavaScript :
+# il fonctionne sur le téléphone sans ordinateur ni serveur de développement.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Installer les dépendances
+        run: npm ci
+
+      - name: Vérifier le code
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Générer le projet Android
+        run: npx expo prebuild --platform android --no-install
+        env:
+          CI: 1
+
+      - name: Construire l'APK
+        working-directory: android
+        run: ./gradlew assembleRelease --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: witness-android-apk
+          path: android/app/build/outputs/apk/release/*.apk
+          retention-days: 30
+
+      # Sur main uniquement : lien direct, ouvrable depuis le téléphone, sans connexion à GitHub.
+      - name: Publier l'APK de test
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/release/*.apk witness.apk
+          gh release delete apk-test --yes --cleanup-tag || true
+          gh release create apk-test witness.apk --prerelease \
+            --title "Witness : APK de test" \
+            --notes "Construit automatiquement depuis main (${GITHUB_SHA::7}). Sur Android, ouvrir le fichier witness.apk pour l'installer."
