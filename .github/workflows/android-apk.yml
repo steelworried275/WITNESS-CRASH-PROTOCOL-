@@ -9,6 +9,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 concurrency:
   group: android-apk-${{ github.ref }}
   cancel-in-progress: true
@@ -52,3 +55,15 @@ jobs:
           name: witness-android-apk
           path: android/app/build/outputs/apk/release/*.apk
           retention-days: 30
+
+      # Sur main uniquement : lien direct, ouvrable depuis le téléphone, sans connexion à GitHub.
+      - name: Publier l'APK de test
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/release/*.apk witness.apk
+          gh release delete apk-test --yes --cleanup-tag || true
+          gh release create apk-test witness.apk --prerelease \
+            --title "Witness : APK de test" \
+            --notes "Construit automatiquement depuis main (${GITHUB_SHA::7}). Sur Android, ouvrir le fichier witness.apk pour l'installer."
