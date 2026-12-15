@@ -1,7 +1,7 @@
 {
   "expo": {
     "name": "Witness",
-    "slug": "witness-camera-video",
+    "slug": "witness",
     "version": "1.0.0",
     "platforms": ["android"],
     "orientation": "portrait",

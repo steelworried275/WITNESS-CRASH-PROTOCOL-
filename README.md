@@ -27,6 +27,22 @@ src/interface/             Partie 3 : interface mobile
 test/interface.test.mts    Tests de la partie 3 et du faux serveur
 ```
 
+## Installer l’application sur un téléphone (build cloud EAS)
+
+Méthode recommandée pour l’équipe : aucune installation d’Android Studio, et un seul fichier `.apk` que chacun installe sur son téléphone Android.
+
+1. Créer un compte gratuit sur expo.dev, puis depuis le dossier du projet :
+   ```sh
+   npm ci
+   npx eas-cli@latest login
+   npm run build:dev
+   ```
+   Au premier build, EAS propose de créer le projet Expo et une clé de signature Android : accepter. Il ajoute un `projectId` dans `app.json` ; committer ce changement dans une PR.
+2. Après 10 à 20 minutes, EAS affiche un lien et un QR code vers le fichier `.apk`. L’ouvrir sur le téléphone et l’installer (autoriser l’installation depuis une source inconnue si Android le demande).
+3. Sur l’ordinateur, lancer `npm start`, puis ouvrir Witness sur le téléphone, connecté au même Wi-Fi. Les changements de code arrivent sans nouveau build.
+
+Refaire `npm run build:dev` seulement quand une dépendance native est ajoutée (par exemple Supabase pour la partie 4). `npm run build:preview` produit un `.apk` autonome, sans serveur de développement, pour la démonstration finale.
+
 ## Démarrer sur Android
 
 Prérequis pour le build local · Node.js 22+, JDK 17, SDK Android configuré et téléphone Android 10+ avec le débogage USB activé. Le projet utilise un build de développement Expo avec un module Kotlin. [Documentation Expo](https://docs.expo.dev/get-started/set-up-your-environment/?platform=android&device=physical&mode=development-build&buildEnv=local)
