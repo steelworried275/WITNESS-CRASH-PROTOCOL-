@@ -5,7 +5,8 @@ Base Android de Witness pour la première partie du projet, **caméra et vidéo*
 ## Structure du projet
 
 ```text
-App.tsx                    Écran de démarrage de l’application
+App.tsx                    Point de départ : affiche l’interface mobile (src/interface)
+assets/sounds/alarm.wav    Alarme du compte à rebours
 index.ts                   Point d’entrée Expo
 app.json                   Configuration Android et autorisation caméra
 src/video/
@@ -16,6 +17,14 @@ src/video/
   tus.ts                   Transferts reprenables
 modules/witness-video/     Module Kotlin de capture, tampon et sauvegarde MP4
 test/tus.test.mts          Tests de reprise d’envoi
+src/shared/                Contrats partagés entre les cinq parties (types, événements, API)
+  mocks/                   Faux serveur et fausse IA en attendant les parties 2 et 4
+src/interface/             Partie 3 : interface mobile
+  AppShell.tsx             Navigation, profil, trajet et écrans d’incident
+  useIncidentFlow.ts       Déroulement d’un incident, de la détection à l’alerte
+  logic/                   Règles testables : compte à rebours, trajets automatiques, profil
+  screens/                 Écrans : trajet, profil, compte à rebours, sinistre, alerte
+test/interface.test.mts    Tests de la partie 3 et du faux serveur
 ```
 
 ## Démarrer sur Android
@@ -44,6 +53,38 @@ Le module natif se trouve dans `modules/witness-video`. Expo le découvre avec l
 | Transfert du clip autorisé | `await queueClip(clip)`, puis `await runUploadQueue(resolveUploadTarget)` |
 
 Réutiliser le même identifiant pour les deux vidéos d’un incident. L’identifiant accepte de 1 à 64 lettres ASCII, chiffres, tirets ou tirets bas. `newIncidentId()` fournit un UUID pour les simulations. La sauvegarde renvoie l’identifiant de l’incident une fois le MP4 finalisé. Le cycle de la caméra arrière reste actif après la sauvegarde arrière et s’arrête lors du passage à la caméra avant. Appeler `startRear()` pour lancer un nouveau tampon après le clip avant.
+
+## Interface mobile (partie 3)
+
+L’application s’ouvre sur le profil conducteur au premier lancement, puis sur l’écran de trajet.
+
+| Écran | Contenu |
+| --- | --- |
+| Profil | Conducteur, véhicule et assurance, 1 à 3 contacts d’urgence, numéro à appeler, accord des occupants pour filmer l’habitacle, trajets automatiques |
+| Trajet | Démarrer / terminer un trajet, aperçu caméra, vitesse, mode démonstration |
+| Compte à rebours (accident grave) | Alarme et vibrations, secondes restantes selon le serveur, bouton « Je vais bien », état de la caméra avant, observations de l’IA si disponibles |
+| Accident mineur | Proposition de déclaration, option dépanneuse ; rien n’est envoyé sans confirmation |
+| Alerte | Confirmation de l’envoi, bouton d’appel du numéro configuré |
+
+Règles appliquées par l’interface :
+
+- **Le serveur fait foi pour le compte à rebours.** L’écran affiche l’échéance renvoyée par le serveur, corrigée du décalage d’horloge. Sans réponse du serveur, le téléphone compte 30 secondes lui-même puis propose d’appeler les secours.
+- **L’IA peut seulement accélérer l’alerte (RG01).** Une observation « occupant sans réaction » raccourcit l’échéance ; elle ne l’annule jamais. Sans accord des occupants, la caméra avant et l’IA ne sont pas utilisées.
+- **Une déclaration de sinistre mineur attend la confirmation du conducteur (RG03).** Les clips de l’incident ne sont mis en file d’envoi qu’après cette confirmation.
+- **Les détections ne sont prises en compte que pendant un trajet**, un incident à la fois.
+
+### Mode démonstration
+
+Sur l’écran de trajet : démarrer un trajet, puis **Accident mineur** ou **Accident grave**. Les interrupteurs **Occupant sans réaction** et **Serveur injoignable** testent le raccourcissement du compte à rebours et le fonctionnement hors connexion. **Rouler à 50 km/h** puis **S’arrêter** testent les trajets automatiques (1 minute pour démarrer, 5 minutes pour s’arrêter). Pendant les tests, le numéro à appeler doit être celui d’un membre de l’équipe.
+
+## Contrats partagés (`src/shared`)
+
+Toute modification de `src/shared` doit être validée par les membres concernés.
+
+- **Partie 2, capteurs :** envoyer les détections avec `detection.collision.emit({ severity, detectedAt, ... })` et la vitesse avec `detection.speed.emit({ speedKmh, at })`. L’interface fait le reste.
+- **Partie 4, backend :** implémenter l’interface `IncidentApi` (`src/shared/incidentApi.ts`) avec Supabase, puis la passer à l’application : `<AppShell api={supabaseApi} />` dans `App.tsx`. `MockIncidentApi` décrit le comportement attendu et ses tests servent de référence. `reportIncident` doit être idempotent.
+- **Observations de l’IA (facultatif) :** implémenter `ObservationProvider` (`src/shared/observations.ts`), par exemple avec ML Kit, à la place de la simulation.
+- **Partie 1, caméra :** l’interface appelle `startRear`, `stop`, `preserveRear` et `captureFront` via `DashcamPreview`, et `queueClip` / `runUploadQueue` après une déclaration. L’écran de test caméra reste accessible depuis le profil (**Outils caméra**).
 
 ## Reprise des envois
 
