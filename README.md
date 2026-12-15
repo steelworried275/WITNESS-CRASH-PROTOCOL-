@@ -54,6 +54,43 @@ Le module natif se trouve dans `modules/witness-video`. Expo le découvre avec l
 
 Réutiliser le même identifiant pour les deux vidéos d’un incident. L’identifiant accepte de 1 à 64 lettres ASCII, chiffres, tirets ou tirets bas. `newIncidentId()` fournit un UUID pour les simulations. La sauvegarde renvoie l’identifiant de l’incident une fois le MP4 finalisé. Le cycle de la caméra arrière reste actif après la sauvegarde arrière et s’arrête lors du passage à la caméra avant. Appeler `startRear()` pour lancer un nouveau tampon après le clip avant.
 
+## Capteurs et détection (partie 2)
+
+`src/sensors/index.ts` expose `startSensors(): () => void`. Une seule ligne dans `src/interface/AppShell.tsx` le lance au montage via `useEffect` et utilise la fonction renvoyée pour tout arrêter au démontage. L'autorisation de localisation est demandée **au premier plan uniquement**. Les abonnements GPS et mouvement sont retirés en arrière-plan puis recréés au retour ; une initialisation encore en attente est annulée logiquement, sans abonnement oublié. Après un refus, autoriser la localisation dans les paramètres puis relancer Witness.
+
+`expo-sensors` fournit `DeviceMotion.acceleration` à environ **50 Hz** (20 ms). Sa norme en m/s² est divisée par 9,80665 pour obtenir des g **sans gravité**. Si cette mesure manque, le repli utilise la valeur absolue de `norme(accelerationIncludingGravity) / 9,80665 - 1`, moins précise selon l'orientation. `expo-location` demande une position de haute précision environ toutes les **1 000 ms**, y compris à l'arrêt ; `vitesse km/h = vitesse m/s × 3,6`. Une vitesse inconnue (`null`, négative ou non finie) n'est jamais remplacée par zéro. Les positions de plus de 2 s, de plus de 500 ms dans le futur, sans précision connue ou avec une incertitude supérieure à 35 m sont ignorées.
+
+Le détecteur pur `src/sensors/detector.ts` ne dépend ni d'Expo ni de React Native. Il reçoit des mesures horodatées et attend une confirmation GPS pendant les **3 s suivant le début du choc**, avant d'émettre au maximum un événement. Les constantes commentées en début de fichier regroupent les réglages :
+
+| Règle | Valeur initiale |
+| --- | --- |
+| Choc modéré / très fort | ≥ 2 g / ≥ 4 g sans gravité |
+| Durée minimale au-dessus de 2 g | 60 ms consécutives ; une lacune > 60 ms interrompt le choc |
+| Vitesse connue avant le choc | Point GPS strictement antérieur de 1,5 s maximum ; vitesse ≥ 3 km/h |
+| Accident grave | Pic ≥ 4 g, vitesse avant ≥ 30 km/h, puis vitesse < 5 km/h dans les 3 s |
+| Accident mineur avec ralentissement | Choc ≥ 2 g puis baisse d'au moins 5 km/h **et** 25 % dans les 3 s, sans satisfaire la règle grave |
+| Exception à basse vitesse | Vitesse avant de 3 à 20 km/h, vitesse après ≤ 20 km/h, pic de 2 à moins de 4 g, durée ≥ 120 ms, point GPS après le choc ; pas de ralentissement minimum imposé |
+| Anti-doublon | 30 s après la confirmation ; ce délai est conservé lors d'une pause de l'application |
+
+Les échantillons non finis, négatifs ou désordonnés sont rejetés. Un trou GPS ne vaut pas un arrêt. Un freinage sans choc, un pic très bref et un choc à vitesse élevée sans ralentissement ne déclenchent rien. Le détecteur transmet `severity`, `detectedAt` (instant du choc, Unix ms), `peakG`, `speedBeforeKmh` et la position disponible au canal **existant** `detection.collision`. La vitesse normalisée passe dans `detection.speed` environ une fois par seconde, même sans trajet actif. L'interface existante décide du trajet et ne réagit aux collisions que pendant celui-ci. Aucun contrat partagé, écran ou code vidéo n'est modifié, hormis la ligne de démarrage. Aucun accès au microphone ni aucune autorisation de localisation en arrière-plan n'est ajouté ; `app.json` conserve notamment le blocage de `RECORD_AUDIO`. Les permissions de localisation au premier plan viennent du manifeste natif d'`expo-location`.
+
+### Tests et validation Android
+
+```sh
+npm run typecheck
+npm test
+node --experimental-strip-types --test test/sensors.test.mts test/sensors-session.test.mts
+npx expo export --platform android
+```
+
+Les traces synthétiques dans `test/sensors.test.mts` couvrent accident grave à 50 km/h, choc mineur à 15 km/h, cas à basse vitesse, nid-de-poule, téléphone tombé à l'arrêt/en mouvement, freinage, bruit, délai de 3 s, GPS absent/invalide et anti-doublon. `test/sensors-session.test.mts` vérifie les permissions, les erreurs natives, l'arrière-plan, les initialisations tardives, le nettoyage et les canaux partagés, sans matériel natif.
+
+Après installation des dépendances, **reconstruire le build de développement Android** (`npm run android -- --device`) pour inclure les deux modules natifs ; Expo Go ne convient pas à ce projet. Vérifier sur téléphone le refus puis l'accord de localisation précise, la vitesse réelle et ses unités, la disponibilité du mouvement à environ 50 Hz, le montage/démontage, la mise en arrière-plan et le retour. Rejouer des données contrôlées pour les incidents ; les boutons du mode démonstration de l'interface contournent le détecteur et ne valident pas ses seuils. Couper le GPS et vérifier l'absence d'arrêt fictif. Désactiver le GPS simulé de l'interface lors des essais GPS réels pour éviter deux sources de vitesse.
+
+**Limites : ces seuils sont provisoires et doivent être réglés avec des essais réels sur Android, téléphone fixé dans un support.** Aucun essai sur téléphone n'est encore réalisé. Un GPS lent/imprécis, un capteur saturé ou absent, un choc plus bref que 60 ms ou un accident à l'arrêt peuvent empêcher une détection. Le repli par soustraction de la gravité est une approximation. L'exception à basse vitesse peut confondre un cahot prolongé ou une manipulation du téléphone avec un accident : des traces identiques de mouvement et de GPS ne permettent pas de les distinguer. Les tests synthétiques ne prouvent donc pas l'absence de faux positifs/faux négatifs en conduite. Le traitement reste limité au premier plan, avec jusqu'à environ 3 s de confirmation. La partie 2 n'envoie elle-même aucune alerte ni déclaration.
+
+Pour cette partie, travailler sur `sensors/detection`, ouvrir une PR vers `main` et attendre **l'approbation d'un coéquipier** avant toute fusion. La branche dépend de la PR #1 (`mobile/interface`) tant qu'elle n'est pas fusionnée.
+
 ## Interface mobile (partie 3)
 
 L’application s’ouvre sur le profil conducteur au premier lancement, puis sur l’écran de trajet.

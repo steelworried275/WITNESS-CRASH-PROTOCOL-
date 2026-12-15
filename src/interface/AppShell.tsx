@@ -47,6 +47,7 @@ export default function AppShell({ api: providedApi }: { api?: IncidentApi }) {
   }, []);
 
   const flow = useIncidentFlow({ api, observations, profile, dashcam, tripActive });
+  useEffect(() => require('../sensors').startSensors(), []);
 
   // Bouton retour d'Android : revient à l'écran de trajet au lieu de quitter l'application.
   useEffect(() => {
