@@ -108,4 +108,7 @@ export class MockIncidentApi implements IncidentApi {
   }
 
   resolveUploadTarget = async () => null;
+
+  /** Serveur fictif : rien n'est envoyé. */
+  readonly live = false;
 }

@@ -3,14 +3,26 @@
     "name": "Witness",
     "slug": "witness",
     "version": "1.0.0",
-    "platforms": ["android"],
+    "platforms": [
+      "android"
+    ],
     "orientation": "portrait",
     "scheme": "witness-video",
     "android": {
       "package": "com.witness.camera",
-      "permissions": ["android.permission.CAMERA"],
-      "blockedPermissions": ["android.permission.RECORD_AUDIO"],
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO"
+      ],
       "allowBackup": false
-    }
+    },
+    "plugins": [
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Witness mesure seulement le niveau sonore pendant un trajet pour détecter un accident. Aucun son n’est enregistré ni envoyé."
+        }
+      ]
+    ]
   }
 }

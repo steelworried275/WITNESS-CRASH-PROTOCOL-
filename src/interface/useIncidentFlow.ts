@@ -6,6 +6,7 @@ import type { IncidentApi } from '../shared/incidentApi';
 import type { ObservationProvider } from '../shared/observations';
 import type { CollisionEvent, DriverProfile, IncidentTicket, Observation, Priority } from '../shared/types';
 import { clockOffset, LOCAL_COUNTDOWN_MS, remainingMs, shortenOnly } from './logic/countdown';
+import { clearPendingIncident, loadPendingIncident, savePendingIncident, type PendingIncident } from './pendingIncident';
 
 export type FlowPhase = 'idle' | 'severe' | 'minor' | 'alert';
 export type CabinState = 'waiting' | 'recording' | 'saved' | 'failed' | 'no-consent';
@@ -39,20 +40,26 @@ function message(error: unknown) {
  * Déroulement d'un incident, de la détection à l'alerte ou à la déclaration.
  * Le serveur fait foi pour le compte à rebours ; le téléphone prend le relais hors connexion.
  */
-export function useIncidentFlow({ api, observations, profile, dashcam, tripActive }: {
+/** Incident retrouvé au redémarrage de l'application (F15). */
+export type Recovery = PendingIncident & { status?: IncidentTicket['status']; busy: boolean; error?: string };
+
+export function useIncidentFlow({ api, observations, profile, dashcam, tripActive, tripId }: {
   api: IncidentApi;
   observations: ObservationProvider;
   profile: DriverProfile;
   dashcam: RefObject<Dashcam | null>;
   tripActive: boolean;
+  /** Trajet en cours, pour rattacher l'incident côté serveur. */
+  tripId?: string;
 }) {
   const [state, setState] = useState<FlowState>(idle);
   const [now, setNow] = useState(Date.now());
   const [notice, setNotice] = useState('');
   const current = useRef(state);
   current.current = state;
-  const latest = useRef({ profile, tripActive, api, observations });
-  latest.current = { profile, tripActive, api, observations };
+  const [recovery, setRecovery] = useState<Recovery>();
+  const latest = useRef({ profile, tripActive, api, observations, tripId });
+  latest.current = { profile, tripActive, api, observations, tripId };
 
   const update = useCallback((change: Partial<FlowState>) => {
     setState(previous => ({ ...previous, ...change }));
@@ -87,7 +94,12 @@ export function useIncidentFlow({ api, observations, profile, dashcam, tripActiv
     const { incidentId, collision } = current.current;
     if (!incidentId || !collision) return;
     try {
-      const ticket = await latest.current.api.reportIncident({ incidentId, collision, profile: latest.current.profile });
+      const ticket = await latest.current.api.reportIncident({
+        incidentId,
+        tripId: latest.current.tripId,
+        collision,
+        profile: latest.current.profile,
+      });
       apply(ticket, Date.now());
     } catch {
       update({ offline: true });
@@ -117,7 +129,19 @@ export function useIncidentFlow({ api, observations, profile, dashcam, tripActiv
     }
   }, [apply, update]);
 
-  /** Caméra du membre 1 : clip arrière, puis habitacle si les occupants ont donné leur accord. */
+  /** F11 : les clips de l'incident partent vers le serveur, en reprenant après une coupure. */
+  const upload = useCallback(async (incidentId: string) => {
+    try {
+      const clips = (await listClips()).filter(clip => clip.incidentId === incidentId);
+      await Promise.all(clips.map(clip => queueClip(clip)));
+      const { api: server } = latest.current;
+      await runUploadQueue(server.resolveUploadTarget, false, clip => server.clipUploaded?.(clip));
+    } catch {
+      // Les clips restent sur le téléphone ; la file réessaiera au prochain démarrage de trajet.
+    }
+  }, []);
+
+  /** Caméra : clip arrière, puis habitacle si les occupants ont donné leur accord. */
   const film = useCallback(async (incidentId: string, severe: boolean) => {
     const camera = dashcam.current;
     if (!camera) {
@@ -129,9 +153,11 @@ export function useIncidentFlow({ api, observations, profile, dashcam, tripActiv
     } catch (error) {
       setNotice(`Clip arrière : ${message(error)}`);
     }
+    // Accident mineur : rien ne part avant la confirmation du conducteur (RG03).
     if (!severe) return;
     if (!latest.current.profile.cabinConsent) {
       update({ cabin: 'no-consent' });
+      void upload(incidentId);
       return;
     }
     update({ cabin: 'recording' });
@@ -144,8 +170,10 @@ export function useIncidentFlow({ api, observations, profile, dashcam, tripActiv
     } finally {
       // La capture avant arrête le tampon arrière : on le relance si le trajet continue.
       if (latest.current.tripActive) camera.startRear().catch(() => {});
+      // Accident grave : clips arrière et habitacle envoyés sans attendre (preuves, F11).
+      void upload(incidentId);
     }
-  }, [dashcam, observe, update]);
+  }, [dashcam, observe, update, upload]);
 
   const start = useCallback((collision: CollisionEvent) => {
     if (current.current.phase !== 'idle') return; // un incident à la fois
@@ -164,6 +192,12 @@ export function useIncidentFlow({ api, observations, profile, dashcam, tripActiv
     current.current = next;
     setState(next);
     setNotice('');
+    void savePendingIncident({
+      incidentId,
+      severity: collision.severity,
+      detectedAt: collision.detectedAt,
+      tripId: latest.current.tripId,
+    }).catch(() => {});
     void report();
     void film(incidentId, severe);
   }, [film, report]);
@@ -235,14 +269,12 @@ export function useIncidentFlow({ api, observations, profile, dashcam, tripActiv
     try {
       if (current.current.offline) await report();
       const ticket = await latest.current.api.submitClaim(incidentId, { towTruck });
-      const clips = (await listClips()).filter(clip => clip.incidentId === incidentId);
-      await Promise.all(clips.map(clip => queueClip(clip)));
-      void runUploadQueue(latest.current.api.resolveUploadTarget).catch(() => {});
+      void upload(incidentId);
       apply(ticket, Date.now());
     } catch (error) {
       update({ busy: false, error: `Envoi impossible : ${message(error)}. Réessayez.` });
     }
-  }, [apply, report, update]);
+  }, [apply, report, update, upload]);
 
   const dismiss = useCallback(async () => {
     const { incidentId } = current.current;
@@ -258,5 +290,70 @@ export function useIncidentFlow({ api, observations, profile, dashcam, tripActiv
 
   const closeAlert = useCallback(() => setState(idle), []);
 
-  return { state, remaining, notice, setNotice, cancel, declareClaim, dismiss, callEmergency, closeAlert };
+  // L'incident est terminé : plus rien à proposer au prochain démarrage (F15).
+  const previousPhase = useRef<FlowPhase>('idle');
+  useEffect(() => {
+    if (previousPhase.current !== 'idle' && state.phase === 'idle') void clearPendingIncident().catch(() => {});
+    previousPhase.current = state.phase;
+  }, [state.phase]);
+
+  /** F15 : au démarrage, un incident enregistré avant une extinction est proposé au conducteur. */
+  const checkRecovery = useCallback(async () => {
+    const pending = await loadPendingIncident().catch(() => null);
+    if (!pending) return;
+    setRecovery({ ...pending, busy: false });
+    try {
+      const ticket = await latest.current.api.getIncident(pending.incidentId);
+      setRecovery(previous => previous && { ...previous, status: ticket.status });
+    } catch {
+      // Serveur fictif ou hors connexion : la question reste posée, sans état serveur.
+    }
+  }, []);
+
+  const finishRecovery = useCallback((note: string) => {
+    void clearPendingIncident().catch(() => {});
+    setRecovery(undefined);
+    setNotice(note);
+  }, []);
+
+  /** « Je vais bien » après le redémarrage : annule l'alerte si elle n'est pas encore partie. */
+  const recoveryOk = useCallback(async () => {
+    const pending = recovery;
+    if (!pending) return;
+    if (pending.status === 'countdown') {
+      setRecovery({ ...pending, busy: true, error: undefined });
+      try {
+        await latest.current.api.cancelIncident(pending.incidentId);
+        finishRecovery('Alerte annulée. Bonne route.');
+      } catch (error) {
+        setRecovery({ ...pending, busy: false, status: 'alert_sent', error: message(error) });
+      }
+      return;
+    }
+    finishRecovery(pending.status === 'alert_sent'
+      ? 'Vos contacts ont été prévenus avant l’arrêt du téléphone : pensez à les rassurer.'
+      : 'Content que vous alliez bien.');
+  }, [recovery, finishRecovery]);
+
+  /** Déclaration de sinistre après le redémarrage (confirmée par le conducteur, RG03). */
+  const recoveryClaim = useCallback(async (towTruck: boolean) => {
+    const pending = recovery;
+    if (!pending) return;
+    setRecovery({ ...pending, busy: true, error: undefined });
+    try {
+      await latest.current.api.submitClaim(pending.incidentId, { towTruck });
+      void upload(pending.incidentId);
+      finishRecovery('Déclaration envoyée à votre assureur.');
+    } catch (error) {
+      setRecovery({ ...pending, busy: false, error: `Envoi impossible : ${message(error)}` });
+    }
+  }, [recovery, finishRecovery, upload]);
+
+  return {
+    state, remaining, notice, setNotice, cancel, declareClaim, dismiss, callEmergency, closeAlert,
+    recovery, checkRecovery, recoveryOk, recoveryClaim,
+    dismissRecovery: () => finishRecovery(''),
+    /** Relance les envois en attente (au démarrage d'un trajet, par exemple). */
+    retryUploads: () => runUploadQueue(latest.current.api.resolveUploadTarget, false, clip => latest.current.api.clipUploaded?.(clip)).catch(() => {}),
+  };
 }

@@ -1,4 +1,4 @@
-import type { CollisionEvent, SpeedSample } from './types.ts';
+import type { CollisionEvent, SoundLevelSample, SpeedSample } from './types.ts';
 
 /**
  * Canal d'événements entre la partie Capteurs (membre 2) et l'interface (membre 3).
@@ -24,4 +24,6 @@ function channel<T>() {
 export const detection = {
   collision: channel<CollisionEvent>(),
   speed: channel<SpeedSample>(),
+  /** Niveau sonore du micro pendant un trajet (F04), sans enregistrement du son (RG09). */
+  sound: channel<SoundLevelSample>(),
 };
