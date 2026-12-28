@@ -14,7 +14,12 @@
         "android.permission.CAMERA",
         "android.permission.RECORD_AUDIO"
       ],
-      "allowBackup": false
+      "allowBackup": false,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/images/adaptive-icon.png",
+        "monochromeImage": "./assets/images/monochrome-icon.png",
+        "backgroundColor": "#0B1216"
+      }
     },
     "plugins": [
       [
@@ -23,6 +28,7 @@
           "microphonePermission": "Witness mesure seulement le niveau sonore pendant un trajet pour détecter un accident. Aucun son n’est enregistré ni envoyé."
         }
       ]
-    ]
+    ],
+    "icon": "./assets/images/icon.png"
   }
 }
