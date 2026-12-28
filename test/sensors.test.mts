@@ -11,17 +11,20 @@ const location = { latitude: 33.57, longitude: -7.59, accuracyMeters: 8 };
 type Shock = { at: number; duration: number; g: number };
 
 /** Traces à 50 Hz, GPS à 1 Hz ; aucune horloge réelle, aucun module natif. */
-function trace({ shocks = [], speed = () => 50, end = 9_000, gps = () => true, noise = 0.15 }: {
+function trace({ shocks = [], speed = () => 50, end = 9_000, gps = () => true, noise = 0.15, sound }: {
   shocks?: Shock[];
   speed?: (at: number) => number;
   end?: number;
   gps?: (at: number) => boolean;
   noise?: number;
+  /** Niveau du micro en dBFS, mesuré toutes les 250 ms ; absent = micro indisponible. */
+  sound?: (at: number) => number;
 }) {
   const detector = createCollisionDetector();
   const events: CollisionEvent[] = [];
   const collect = (event: CollisionEvent | null) => { if (event) events.push(event); };
   for (let at = 0; at <= end; at += 20) {
+    if (sound && at % 250 === 0) collect(detector.addSound({ at, levelDb: sound(at) }));
     if (at % 1_000 === 0 && gps(at)) collect(detector.addSpeed({ speedKmh: speed(at), at, location }));
     const shock = shocks.find(pulse => at >= pulse.at && at < pulse.at + pulse.duration);
     collect(detector.addMotion({ at, linearG: shock?.g ?? noise }));
@@ -209,4 +212,24 @@ test('valid GPS readings retain their Unix timestamp and location in the shared 
       { latitude: 91 }, { longitude: NaN }].map(coords => ({ ...reading, coords: { ...reading.coords, ...coords } })),
   ];
   for (const value of invalid) assert.equal(positionToSpeedSample(value, 10_000), null);
+});
+
+test('noise (F04): a very loud bang makes a 3.5 g crash with a sudden stop severe', () => {
+  const crash = { shocks: [{ at: 4_000, duration: 120, g: 3.5 }], speed: (at: number) => at < 5_000 ? 50 : 0 };
+  const loud = trace({ ...crash, sound: at => at >= 4_000 && at < 4_500 ? -3 : -45 });
+  assert.deepEqual(loud, [{ severity: 'severe', detectedAt: 4_000, peakG: 3.5, speedBeforeKmh: 50, location, soundLevelDb: -3 }]);
+  // Même choc, cabine calme : accident mineur (le conducteur confirme).
+  assert.deepEqual(trace({ ...crash, sound: () => -45 }).map(event => event.severity), ['minor']);
+  // Micro indisponible : la détection ne change pas.
+  assert.deepEqual(trace(crash).map(event => event.severity), ['minor']);
+});
+
+test('noise never downgrades or invents an event', () => {
+  // Choc fort + arrêt, cabine calme : reste grave.
+  const quietSevere = trace({ shocks: [{ at: 4_000, duration: 120, g: 5 }], speed: at => at < 5_000 ? 50 : 0, sound: () => -50 });
+  assert.equal(quietSevere[0]?.severity, 'severe');
+  // Bruit fort sans choc (klaxon, musique) : rien.
+  assert.deepEqual(trace({ sound: () => -1 }), []);
+  // Bruit fort et nid-de-poule sans ralentissement : rien.
+  assert.deepEqual(trace({ shocks: [{ at: 4_000, duration: 120, g: 3.5 }], sound: () => -1 }), []);
 });
