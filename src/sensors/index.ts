@@ -33,6 +33,10 @@ export function startSensors(): () => void {
       const sample = positionToSpeedSample(reading, Date.now());
       if (sample) listener(sample);
     }, onError),
+    watchSound: listener => {
+      const off = detection.sound.on(listener);
+      return { remove: off };
+    },
     emitSpeed: sample => detection.speed.emit(sample),
     emitCollision: event => detection.collision.emit(event),
     warn: message => console.warn(`[Witness · capteurs] ${message}`),
