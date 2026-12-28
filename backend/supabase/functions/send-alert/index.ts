@@ -11,14 +11,16 @@ function toE164(raw: string): string | null {
 }
 
 Deno.serve(async (req) => {
-  // Security: only the server may send alerts (dead-mans-switch, or an admin test with the
-  // service_role key). The app's public anon key is NOT enough, so nobody can send SMS
-  // for someone else's incident.
-  const cronSecret = Deno.env.get("CRON_SECRET");
+  // Security: only the server may send alerts (dead-mans-switch with the database's code, see
+  // 004, or an admin test with the service_role key). The app's public key is NOT enough, so
+  // nobody can send SMS for someone else's incident. Deploy with JWT verification off.
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-  const fromCron = !!cronSecret && req.headers.get("x-witness-cron") === cronSecret;
+  const check = createClient(Deno.env.get("SUPABASE_URL")!, serviceKey);
+  const { data: fromCron } = await check.rpc("witness_cron_ok", {
+    p_secret: req.headers.get("x-witness-cron"),
+  });
   const fromService = req.headers.get("Authorization") === `Bearer ${serviceKey}`;
-  if (!fromCron && !fromService) {
+  if (fromCron !== true && !fromService) {
     return new Response(JSON.stringify({ error: "Forbidden" }), { status: 401 });
   }
 

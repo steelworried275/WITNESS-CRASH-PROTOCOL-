@@ -5,16 +5,18 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 // RG04 / RG05: the server owns the 30 s countdown. When a severe incident's deadline passes
 // without "Je vais bien", the server alerts the contacts itself, even if the phone is destroyed.
 // RG06: a silence without an accident report never triggers an emergency alert.
+// Deploy with JWT verification off (--no-verify-jwt): the code below does the check itself.
 Deno.serve(async (req) => {
-  // Only the scheduled job may run the switch (same secret as in the Vault, see 004).
-  const cronSecret = Deno.env.get("CRON_SECRET");
-  if (!cronSecret || req.headers.get("x-witness-cron") !== cronSecret) {
-    return new Response(JSON.stringify({ error: "Forbidden" }), { status: 401 });
-  }
-
   const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
   const supabase = createClient(supabaseUrl, serviceKey);
+
+  // Only the scheduled job may run the switch: its code is generated and kept by the database (004).
+  const cronSecret = req.headers.get("x-witness-cron");
+  const { data: fromCron } = await supabase.rpc("witness_cron_ok", { p_secret: cronSecret });
+  if (fromCron !== true) {
+    return new Response(JSON.stringify({ error: "Forbidden" }), { status: 401 });
+  }
 
   // Severe incidents whose deadline has passed, marked "alerte_envoyee" atomically (003).
   const { data: due, error } = await supabase.rpc("claim_due_alerts");
@@ -29,7 +31,6 @@ Deno.serve(async (req) => {
     await fetch(`${supabaseUrl}/functions/v1/send-alert`, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${serviceKey}`,
         "x-witness-cron": cronSecret,
         "Content-Type": "application/json",
       },
