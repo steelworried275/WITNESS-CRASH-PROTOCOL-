@@ -26,9 +26,9 @@ backend/
 
 1. In the Supabase **SQL Editor**, run the migrations in order: `001`, `002`, `003`.
 2. **Authentication → Sign In / Providers**: enable **Anonymous sign-ins** (each phone gets its own driver account without a password).
-3. Deploy both Edge Functions: `supabase functions deploy send-alert` and `supabase functions deploy dead-mans-switch`.
-4. **Edge Functions → Secrets**: add `CRON_SECRET` (any long random string). *(Optional for live SMS)* add `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`. Without Twilio, `send-alert` runs in dry-run mode and still records rows in `alertes`.
-5. Open `004_schedule.sql`, replace `<PROJECT_REF>`, `<ANON_KEY>` and `<CRON_SECRET>` (the same value as step 4), then run it. Check **Integrations → Cron**: the job `witness-dead-mans-switch` runs every 5 seconds.
+3. Deploy both Edge Functions **with JWT verification turned off** (they check the caller themselves): `supabase functions deploy send-alert --no-verify-jwt` and `supabase functions deploy dead-mans-switch --no-verify-jwt`, or create them in the dashboard and turn off "Verify JWT" in each function's settings.
+4. *(Optional for live SMS)* **Edge Functions → Secrets**: add `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`. Without Twilio, `send-alert` runs in dry-run mode and still records rows in `alertes`.
+5. Open `004_schedule.sql`, replace `<PROJECT_REF>` (not a secret), then run it. The database generates the job's secret code itself and keeps it in the Vault, so there is nothing to copy. Check **Integrations → Cron**: the job `witness-dead-mans-switch` runs every 5 seconds.
 6. Give the app the project address and the public `anon` key: in `.env` for local builds, and as GitHub **Actions variables** `EXPO_PUBLIC_SUPABASE_URL` and `EXPO_PUBLIC_SUPABASE_ANON_KEY` for the APK. Never put the `service_role` key in the app or the dashboard.
 
 To check the SQL rules locally: `PGHOST=... PGUSER=... backend/tests/run.sh` (needs PostgreSQL 15+).
