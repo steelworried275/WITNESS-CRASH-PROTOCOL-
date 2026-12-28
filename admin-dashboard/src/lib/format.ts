@@ -21,6 +21,8 @@ export const LIBELLES: Record<string, string> = {
   annule: "Annulé",
   alerte_envoyee: "Alerte envoyée",
   clos: "Clos",
+  declaree: "Sinistre déclaré",
+  ignoree: "Ignoré par le conducteur",
   envoye: "Envoyé",
   recu: "Reçu",
   traite: "Traité",

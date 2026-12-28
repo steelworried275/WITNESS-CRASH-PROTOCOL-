@@ -1,5 +1,5 @@
 // Types qui reprennent exactement les tables de
-// backend/supabase/migrations/001_initial_schema.sql (projet mobile).
+// backend/supabase/migrations/001_initial_schema.sql et 003_incident_lifecycle.sql (projet mobile).
 
 export type Role = "driver" | "insurer";
 export type Gravite = "mineur" | "grave";
@@ -25,8 +25,8 @@ export interface Vehicule {
   id: string;
   conducteur_id: string;
   immatriculation: string;
-  marque: string;
-  modele: string;
+  marque: string | null;
+  modele: string | null;
   assureur: string | null;
   numero_police: string | null;
 }
@@ -43,8 +43,8 @@ export interface Battement {
   id: string;
   trajet_id: string;
   horodatage: string;
-  latitude: number;
-  longitude: number;
+  latitude: number | null;
+  longitude: number | null;
   vitesse: number | null;
   batterie: number | null;
 }
@@ -57,6 +57,14 @@ export interface Incident {
   intensite_choc: number | null;
   niveau_sonore: number | null;
   score_urgence: number | null;
+  /** 003 : échéance du compte à rebours serveur (accident grave). */
+  echeance?: string | null;
+  /** 003 : passe à « haute » quand l'IA signale un occupant sans réaction. */
+  priorite?: Priorite;
+  vitesse_avant?: number | null;
+  alerte_envoyee_le?: string | null;
+  /** 003 : décision du conducteur sur la déclaration de sinistre. */
+  declaration?: "declaree" | "ignoree" | null;
   latitude: number | null;
   longitude: number | null;
   statut: StatutIncident;

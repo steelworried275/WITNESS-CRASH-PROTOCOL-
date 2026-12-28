@@ -74,7 +74,7 @@ export function Incidents() {
                   <td>{dateHeure(i.horodatage)}</td>
                   <td><Badge v={i.gravite} /></td>
                   <td>{i.conducteur?.nom ?? "—"}</td>
-                  <td>{i.vehicule ? `${i.vehicule.immatriculation} · ${i.vehicule.marque}` : "—"}</td>
+                  <td>{i.vehicule ? [i.vehicule.immatriculation, i.vehicule.marque].filter(Boolean).join(" · ") : "—"}</td>
                   <td>{i.score_urgence != null ? i.score_urgence.toFixed(2) : "—"}</td>
                   <td>{i.clips.length}</td>
                   <td>{i.sinistre ? <Badge v={i.sinistre.statut} /> : "—"}</td>
