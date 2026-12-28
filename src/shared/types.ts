@@ -32,6 +32,12 @@ export type SpeedSample = {
   location?: GeoPoint;
 };
 
+/** Niveau sonore mesuré par le micro, en dBFS (0 = saturation, −160 = silence). */
+export type SoundLevelSample = {
+  levelDb: number;
+  at: number;
+};
+
 export type EmergencyContact = {
   name: string;
   phone: string;

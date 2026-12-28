@@ -32,7 +32,9 @@ export function IncidentMap({
   height?: number;
 }) {
   const avecGps = incidents.filter((i) => i.latitude != null && i.longitude != null);
-  const ligne = parcours.map((b) => [b.latitude, b.longitude] as [number, number]);
+  const ligne = parcours
+    .filter((b) => b.latitude != null && b.longitude != null)
+    .map((b) => [b.latitude!, b.longitude!] as [number, number]);
   const points = [...avecGps.map((i) => [i.latitude!, i.longitude!] as [number, number]), ...ligne];
 
   return (

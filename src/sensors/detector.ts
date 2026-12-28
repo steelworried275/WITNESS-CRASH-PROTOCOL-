@@ -35,6 +35,15 @@ export const SEVERE_WITHOUT_GPS_PEAK_G = 6;
 // toujours la confirmation du conducteur. Plus exigeant qu'en roulant pour écarter un téléphone qui tombe.
 export const STOPPED_IMPACT_PEAK_G = 3;
 export const STOPPED_IMPACT_DURATION_MS = 100;
+// F04 / F05 : le bruit est le troisième signal. Un bruit très fort autour du choc (niveau du micro
+// en dBFS, 0 = saturation) confirme un accident grave dès 3 g au lieu de 4 g, avec le même arrêt
+// brutal. Le bruit ne fait que renforcer une détection : son absence ne l'annule jamais (micro
+// refusé, téléphone dans un sac). Aucun son n'est enregistré : seul ce niveau est mesuré (RG09).
+export const LOUD_CRASH_DB = -10;
+export const LOUD_SEVERE_PEAK_G = 3;
+// Fenêtre de recherche du bruit autour du début du choc.
+export const SOUND_BEFORE_MS = 1_000;
+export const SOUND_AFTER_MS = 2_000;
 
 export type MotionSample = { at: number; linearG: number };
 
@@ -48,8 +57,11 @@ type Candidate = {
 };
 
 /** État local uniquement : ni horloge, ni capteur, ni import React Native. */
+export type SoundSample = { at: number; levelDb: number };
+
 export function createCollisionDetector() {
   let speeds: SpeedSample[] = [];
+  let sounds: SoundSample[] = [];
   let candidate: Candidate | undefined;
   let lastMotionAt = -Infinity;
   let lastSpeedAt = -Infinity;
@@ -63,6 +75,9 @@ export function createCollisionDetector() {
     if (!shock.complete || duration < MIN_SHOCK_DURATION_MS) return null;
 
     const speedBeforeKmh = shock.before.speedKmh;
+    const heard = sounds.filter(sound => sound.at >= shock.at - SOUND_BEFORE_MS && sound.at <= shock.at + SOUND_AFTER_MS);
+    const soundLevelDb = heard.length ? Math.max(...heard.map(sound => sound.levelDb)) : undefined;
+    const loud = soundLevelDb !== undefined && soundLevelDb >= LOUD_CRASH_DB;
     const event = (severity: CollisionEvent['severity']): CollisionEvent => {
       cooldownUntil = at + COOLDOWN_MS;
       return {
@@ -71,6 +86,7 @@ export function createCollisionDetector() {
         peakG: shock.peakG,
         speedBeforeKmh,
         location: shock.after?.location ?? shock.before.location,
+        ...(soundLevelDb === undefined ? {} : { soundLevelDb }),
       };
     };
 
@@ -89,7 +105,7 @@ export function createCollisionDetector() {
 
     const speedAfterKmh = shock.after.speedKmh;
     const slowdown = speedBeforeKmh - speedAfterKmh;
-    const severe = shock.peakG >= SEVERE_PEAK_G
+    const severe = (shock.peakG >= SEVERE_PEAK_G || (loud && shock.peakG >= LOUD_SEVERE_PEAK_G))
       && speedBeforeKmh >= SEVERE_SPEED_BEFORE_KMH
       && speedAfterKmh < STOP_SPEED_KMH;
     const slowing = slowdown >= MIN_SLOWDOWN_KMH
@@ -147,9 +163,18 @@ export function createCollisionDetector() {
       return confirm(sample.at);
     },
 
+    /** Niveau sonore du micro (F04), environ 4 fois par seconde pendant un trajet. */
+    addSound(sample: SoundSample): CollisionEvent | null {
+      if (!Number.isFinite(sample.at) || !Number.isFinite(sample.levelDb)) return null;
+      sounds = sounds.filter(sound => sample.at - sound.at <= CONFIRMATION_WINDOW_MS + SOUND_BEFORE_MS);
+      sounds.push(sample);
+      return null;
+    },
+
     /** Une interruption invalide les preuves en cours, mais conserve le délai anti-doublon. */
     reset() {
       speeds = [];
+      sounds = [];
       candidate = undefined;
       lastMotionAt = -Infinity;
       lastSpeedAt = -Infinity;

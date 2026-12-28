@@ -66,7 +66,15 @@ export function queueClip(clip: Clip): Promise<void> {
   return approval;
 }
 
-export function runUploadQueue(resolve: ResolveUploadTarget, force = false): Promise<void> {
+/**
+ * Envoie les clips autorisés. `onSent` est appelé une fois par clip entièrement envoyé
+ * (le backend l'enregistre alors pour le tableau de bord).
+ */
+export function runUploadQueue(
+  resolve: ResolveUploadTarget,
+  force = false,
+  onSent?: (clip: Clip) => Promise<void> | void,
+): Promise<void> {
   if (sending) return sending;
   sending = (async () => {
     for (const clip of await listClips()) {
@@ -96,6 +104,11 @@ export function runUploadQueue(resolve: ResolveUploadTarget, force = false): Pro
           handle.close();
         }
         await store(clip, { status: 'sent', attempts: state.attempts, retryAt: 0 });
+        try {
+          await onSent?.(clip);
+        } catch {
+          // Le fichier est bien envoyé ; seul l'enregistrement pour le tableau de bord a échoué.
+        }
       } catch (failure) {
         const attempts = state.attempts + 1;
         const delay = Math.min(5_000 * 2 ** Math.min(attempts - 1, 6), 300_000);

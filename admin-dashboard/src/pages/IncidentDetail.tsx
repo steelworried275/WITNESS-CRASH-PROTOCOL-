@@ -37,6 +37,7 @@ export function IncidentDetail() {
       <div className="page-head">
         <h1>
           Incident <Badge v={inc.gravite} /> <Badge v={inc.statut} />
+          {inc.priorite === "haute" && <> <Badge v="haute" /></>}
         </h1>
         <span className="muted">{dateHeure(inc.horodatage)}</span>
       </div>
@@ -62,12 +63,16 @@ export function IncidentDetail() {
             <dt>Conducteur</dt><dd>{inc.conducteur?.nom ?? "—"}</dd>
             <dt>Téléphone</dt><dd>{inc.conducteur?.telephone ?? "—"}</dd>
             <dt>Véhicule</dt>
-            <dd>{inc.vehicule ? `${inc.vehicule.marque} ${inc.vehicule.modele} · ${inc.vehicule.immatriculation}` : "—"}</dd>
+            <dd>{inc.vehicule ? [inc.vehicule.marque, inc.vehicule.modele, inc.vehicule.immatriculation].filter(Boolean).join(" · ") : "—"}</dd>
             <dt>Assureur</dt><dd>{inc.vehicule?.assureur ?? "—"}</dd>
             <dt>N° de police</dt><dd>{inc.vehicule?.numero_police ?? "—"}</dd>
             <dt>Intensité du choc</dt><dd>{inc.intensite_choc ?? "—"}</dd>
-            <dt>Niveau sonore</dt><dd>{inc.niveau_sonore != null ? `${inc.niveau_sonore} dB` : "—"}</dd>
+            <dt>Vitesse avant le choc</dt><dd>{inc.vitesse_avant != null ? `${Math.round(inc.vitesse_avant)} km/h` : "—"}</dd>
+            <dt>Niveau sonore (micro)</dt>
+            <dd>{inc.niveau_sonore != null ? `${inc.niveau_sonore} ${inc.niveau_sonore <= 0 ? "dBFS" : "dB"}` : "—"}</dd>
             <dt>Score d'urgence (IA)</dt><dd>{inc.score_urgence != null ? inc.score_urgence.toFixed(2) : "—"}</dd>
+            <dt>Alerte envoyée</dt><dd>{inc.alerte_envoyee_le ? dateHeure(inc.alerte_envoyee_le) : "—"}</dd>
+            <dt>Décision du conducteur</dt><dd>{inc.declaration ? libelle(inc.declaration) : "—"}</dd>
             <dt>Trajet</dt>
             <dd>{inc.trajet ? `${dateHeure(inc.trajet.debut)} → ${dateHeure(inc.trajet.fin)} (${libelle(inc.trajet.statut)})` : "—"}</dd>
           </dl>

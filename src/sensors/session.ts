@@ -1,5 +1,5 @@
 import type { CollisionEvent, SpeedSample } from '../shared/types.ts';
-import { createCollisionDetector, type MotionSample } from './detector.ts';
+import { createCollisionDetector, type MotionSample, type SoundSample } from './detector.ts';
 
 // Limiter le canal partagé à environ une vitesse par seconde, même si Android livre une rafale.
 export const SPEED_EMIT_INTERVAL_MS = 1_000;
@@ -14,6 +14,8 @@ export type SensorSource = {
   motionAvailable(): Promise<boolean>;
   watchMotion(listener: (sample: MotionSample) => void): Subscription;
   watchSpeed(listener: (sample: SpeedSample) => void, onError: () => void): Promise<Subscription>;
+  /** Facultatif : niveau sonore du micro (F04), fourni par l'écran de trajet. */
+  watchSound?(listener: (sample: SoundSample) => void): Subscription;
   emitSpeed(sample: SpeedSample): void;
   emitCollision(event: CollisionEvent): void;
   warn(message: string): void;
@@ -27,12 +29,14 @@ export function startSensorSession(source: SensorSource): () => void {
   let permission: Promise<boolean> | undefined;
   let motion: Subscription | undefined;
   let gps: Subscription | undefined;
+  let sound: Subscription | undefined;
 
   function suspend() {
     generation++;
     motion?.remove();
     gps?.remove();
-    motion = gps = undefined;
+    sound?.remove();
+    motion = gps = sound = undefined;
     detector.reset();
   }
 
@@ -67,6 +71,9 @@ export function startSensorSession(source: SensorSource): () => void {
       });
       if (!live()) { subscription.remove(); return; }
       gps = subscription;
+      sound = source.watchSound?.(sample => {
+        if (live()) detector.addSound(sample);
+      });
       const available = await source.motionAvailable();
       if (!live()) return;
       if (!available) {

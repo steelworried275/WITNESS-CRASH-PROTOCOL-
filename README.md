@@ -137,9 +137,18 @@ Sur l’écran de trajet : démarrer un trajet, puis **Accident mineur** ou **Ac
 Toute modification de `src/shared` doit être validée par les membres concernés.
 
 - **Partie 2, capteurs :** envoyer les détections avec `detection.collision.emit({ severity, detectedAt, ... })` et la vitesse avec `detection.speed.emit({ speedKmh, at })`. L’interface fait le reste.
-- **Partie 4, backend :** implémenter l’interface `IncidentApi` (`src/shared/incidentApi.ts`) avec Supabase, puis la passer à l’application : `<AppShell api={supabaseApi} />` dans `App.tsx`. `MockIncidentApi` décrit le comportement attendu et ses tests servent de référence. `reportIncident` doit être idempotent.
+- **Partie 4, backend :** `src/backend` implémente `IncidentApi` avec Supabase (`SupabaseIncidentApi`). L’application l’utilise automatiquement dès que `EXPO_PUBLIC_SUPABASE_URL` et `EXPO_PUBLIC_SUPABASE_ANON_KEY` sont renseignées (fichier `.env`, ou variables GitHub Actions pour l’APK) ; sinon elle reste sur `MockIncidentApi`. L’écran de trajet indique « Serveur : connecté » ou « démonstration ». Installation du serveur : `backend/README.md`.
 - **Observations de l’IA (facultatif) :** implémenter `ObservationProvider` (`src/shared/observations.ts`), par exemple avec ML Kit, à la place de la simulation.
 - **Partie 1, caméra :** l’interface appelle `startRear`, `stop`, `preserveRear` et `captureFront` via `DashcamPreview`, et `queueClip` / `runUploadQueue` après une déclaration. L’écran de test caméra reste accessible depuis le profil (**Outils caméra**).
+
+## Fonctions ajoutées pour suivre le cahier des charges
+
+- **Trajets et battements (F01, F02, F10, F12)** : chaque trajet est enregistré sur le serveur, avec la position, la vitesse et la batterie toutes les 30 secondes.
+- **Compte à rebours tenu par le serveur (RG04, RG05)** : l’alerte part du serveur 30 secondes après un accident grave non annulé, même si le téléphone est détruit.
+- **Envoi automatique des clips d’un accident grave (F11)**, une fois la vidéo avant capturée ; pour un accident mineur, après confirmation seulement (RG03).
+- **Niveau sonore (F04, RG09)** : le micro mesure seulement le volume pendant un trajet ; aucun son n’est conservé ni envoyé. Un bruit fort confirme un choc moyen comme grave, il n’invente jamais d’accident.
+- **Reprise après extinction (F15)** : au redémarrage, l’application retrouve l’incident en cours et demande « Vous allez bien ? ».
+- **Batterie faible (F16)** : sous 20 %, la vidéo s’arrête et la détection continue.
 
 ## Reprise des envois
 

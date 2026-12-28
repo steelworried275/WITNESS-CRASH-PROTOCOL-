@@ -49,6 +49,11 @@ jobs:
       - name: Construire l'APK
         working-directory: android
         run: ./gradlew assembleRelease --no-daemon
+        env:
+          # Variables du dépôt (Settings → Secrets and variables → Actions → Variables).
+          # Vides : l'APK utilise le serveur fictif de démonstration.
+          EXPO_PUBLIC_SUPABASE_URL: ${{ vars.EXPO_PUBLIC_SUPABASE_URL }}
+          EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.EXPO_PUBLIC_SUPABASE_ANON_KEY }}
 
       - uses: actions/upload-artifact@v4
         with:

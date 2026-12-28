@@ -1,6 +1,6 @@
-import type { ResolveUploadTarget } from '../video/clips.ts';
+import type { Clip, ResolveUploadTarget } from '../video/clips.ts';
 import type {
-  ClaimRequest, CollisionEvent, DriverProfile, IncidentTicket, Observation,
+  ClaimRequest, CollisionEvent, DriverProfile, GeoPoint, IncidentTicket, Observation,
 } from './types.ts';
 
 /**
@@ -21,6 +21,7 @@ export interface IncidentApi {
    */
   reportIncident(input: {
     incidentId: string;
+    tripId?: string;
     collision: CollisionEvent;
     profile: DriverProfile;
   }): Promise<IncidentTicket>;
@@ -40,6 +41,31 @@ export interface IncidentApi {
   /** Accident mineur ignoré par le conducteur. */
   dismissIncident(incidentId: string): Promise<IncidentTicket>;
 
-  /** Destination des clips pour la file d'envoi du membre 1 ; `null` désactive l'envoi. */
+  /** Destination des clips pour la file d'envoi de la partie 1 ; `null` désactive l'envoi. */
   resolveUploadTarget: ResolveUploadTarget;
+
+  /** Clip entièrement envoyé : le serveur l'enregistre pour le tableau de bord (F11, F13). */
+  clipUploaded?(clip: Clip): Promise<void>;
+
+  /** Profil saisi sur le téléphone (F01). */
+  saveProfile?(profile: DriverProfile): Promise<void>;
+
+  /** Début et fin de trajet (F02). L'identifiant est créé par le téléphone. */
+  startTrip?(tripId: string, startedAt: number): Promise<void>;
+  endTrip?(tripId: string): Promise<void>;
+
+  /** Battement toutes les 30 s pendant un trajet (F10). */
+  sendHeartbeat?(heartbeat: Heartbeat): Promise<void>;
+
+  /** Vrai quand l'application parle au serveur réel (faux : serveur fictif de démonstration). */
+  readonly live?: boolean;
 }
+
+export type Heartbeat = {
+  tripId: string;
+  at: number;
+  location?: GeoPoint;
+  speedKmh?: number;
+  /** Niveau de batterie, de 0 à 100. */
+  batteryPercent?: number;
+};
