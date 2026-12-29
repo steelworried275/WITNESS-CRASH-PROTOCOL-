@@ -12,7 +12,10 @@
       "package": "com.witness.camera",
       "permissions": [
         "android.permission.CAMERA",
-        "android.permission.RECORD_AUDIO"
+        "android.permission.RECORD_AUDIO",
+        "android.permission.SEND_SMS",
+        "android.permission.CALL_PHONE",
+        "android.permission.WAKE_LOCK"
       ],
       "allowBackup": false,
       "adaptiveIcon": {

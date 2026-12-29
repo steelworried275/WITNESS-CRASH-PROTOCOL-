@@ -3,6 +3,7 @@ import { Alert, AppState, Linking, PermissionsAndroid, ScrollView, StyleSheet, T
 import { useKeepAwake } from 'expo-keep-awake';
 import * as Battery from 'expo-battery';
 import { getRecordingPermissionsAsync, requestRecordingPermissionsAsync } from 'expo-audio';
+import { requestEmergencyPermissions } from '../emergencyNative';
 import SoundMeter from '../SoundMeter';
 import { DashcamPreview, type Dashcam, type VideoStatus } from '../../video';
 import { detection } from '../../shared/detection';
@@ -156,6 +157,8 @@ export default function TripScreen({
       const mic = await requestRecordingPermissionsAsync().catch(() => null);
       setMicAllowed(!!mic?.granted);
     }
+    // SMS et appel automatiques après une alerte (refusés = alerte par le serveur seulement).
+    if (profile.autoAlerts) await requestEmergencyPermissions();
     setTripActive(true);
   }
 

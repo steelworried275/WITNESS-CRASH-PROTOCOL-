@@ -149,6 +149,8 @@ Toute modification de `src/shared` doit être validée par les membres concerné
 - **Niveau sonore (F04, RG09)** : le micro mesure seulement le volume pendant un trajet ; aucun son n’est conservé ni envoyé. Un bruit fort confirme un choc moyen comme grave, il n’invente jamais d’accident.
 - **Reprise après extinction (F15)** : au redémarrage, l’application retrouve l’incident en cours et demande « Vous allez bien ? ».
 - **Batterie faible (F16)** : sous 20 %, la vidéo s’arrête et la détection continue.
+- **Alerte depuis le téléphone, même sans internet** : à l’alerte, le téléphone envoie lui-même un SMS aux contacts depuis sa carte SIM, avec un lien vers la position. Sans réaction 30 secondes plus tard (ni bouton, ni mouvement du téléphone), il appelle le premier contact sur haut-parleur. Option « SMS et appel automatiques » du profil ; module natif `modules/witness-emergency`. Android interdit aux applications d’appeler seules un numéro d’urgence : le bouton « Appeler les secours » ouvre alors le clavier prérempli.
+- **Écran d’incident visible sans déverrouiller** : pendant un incident, l’écran se rallume et s’affiche par-dessus l’écran de verrouillage, avec un grand bouton d’appel dès le compte à rebours.
 
 ## Reprise des envois
 

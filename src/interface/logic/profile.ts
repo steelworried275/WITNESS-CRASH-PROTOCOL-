@@ -10,6 +10,7 @@ export const emptyProfile: DriverProfile = {
   emergencyNumber: '',
   cabinConsent: false,
   autoTrip: false,
+  autoAlerts: true,
 };
 
 const phonePattern = /^\+?[0-9]{3,15}$/;
