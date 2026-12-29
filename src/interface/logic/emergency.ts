@@ -1,12 +1,37 @@
 import type { CollisionEvent, DriverProfile } from '../../shared/types.ts';
 import { normalizePhone } from './profile.ts';
 
-/** Sans réaction après l'alerte pendant ce délai, le téléphone appelle le premier contact. */
-export const AUTO_CALL_DELAY_MS = 30_000;
-/** Variation d'accélération (en g) qui montre que quelqu'un a bougé le téléphone. */
-export const MOVEMENT_G = 0.35;
+/** Pauses avant chaque essai d'envoi d'un SMS (le premier part tout de suite). */
+export const SMS_RETRY_DELAYS_MS = [0, 10_000, 20_000, 40_000];
 
-export type Acceleration = { x: number; y: number; z: number };
+/** Suivi d'un SMS : envoyé = accepté par le réseau ; remis = arrivé sur le téléphone du contact. */
+export type SmsStatus = 'sending' | 'retrying' | 'sent' | 'delivered' | 'undelivered' | 'failed';
+
+const smsRank: Record<SmsStatus, number> = {
+  sending: 0, retrying: 1, failed: 2, sent: 3, undelivered: 4, delivered: 5,
+};
+
+/** Un statut ne recule jamais (un accusé de réception arrivé en premier n'est pas écrasé). */
+export function mergeSmsStatus(previous: SmsStatus | undefined, next: SmsStatus): SmsStatus {
+  if (!previous) return next;
+  if (next === 'failed' && (previous === 'sending' || previous === 'retrying')) return next;
+  return smsRank[next] >= smsRank[previous] ? next : previous;
+}
+
+/** Résumé pour l'écran : au moins un contact prévenu, tous, ou aucun. */
+export function smsSummary(statuses: Record<string, SmsStatus>) {
+  const values = Object.values(statuses);
+  const reached = values.filter(status => status === 'sent' || status === 'delivered').length;
+  const pending = values.filter(status => status === 'sending' || status === 'retrying').length;
+  return { total: values.length, reached, pending, failed: values.length - reached - pending };
+}
+
+/** Texte lu pendant l'appel automatique. */
+export function callMessage(profile: DriverProfile) {
+  const name = profile.fullName.trim() || 'Le conducteur';
+  return `Message automatique de Witness. ${name} a eu un accident grave et ne répond pas. `
+    + 'Sa position vient de vous être envoyée par SMS. Appelez les secours.';
+}
 
 /** Numéros des contacts d'urgence, normalisés et sans doublon. */
 export function alertRecipients(profile: DriverProfile): string[] {
@@ -33,14 +58,6 @@ export function alertSmsText(profile: DriverProfile, collision: CollisionEvent |
     : 'Position inconnue.';
   const plate = profile.plate.trim() ? ` (${profile.plate.trim()})` : '';
   return `WITNESS : accident grave de ${name}${plate} a ${at}, sans reponse depuis 30 s. ${place} Appelez-le ou appelez les secours.`;
-}
-
-/** Vrai si l'accélération a assez changé pour montrer que le téléphone a été bougé. */
-export function phoneMoved(reference: Acceleration, sample: Acceleration, threshold = MOVEMENT_G) {
-  const dx = sample.x - reference.x;
-  const dy = sample.y - reference.y;
-  const dz = sample.z - reference.z;
-  return Math.sqrt(dx * dx + dy * dy + dz * dz) >= threshold;
 }
 
 /** Premier contact à appeler automatiquement, s'il y en a un. */

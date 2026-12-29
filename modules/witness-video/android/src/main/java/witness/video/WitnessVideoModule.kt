@@ -34,6 +34,9 @@ class WitnessVideoModule : Module() {
       AsyncFunction("preserveRear") { view: DashcamView, incidentId: String, promise: Promise ->
         view.preserveRear(incidentId, promise)
       }
+      AsyncFunction("observeCabin") { view: DashcamView, samples: Int, intervalMs: Int, promise: Promise ->
+        view.observeCabin(samples, intervalMs.toLong(), promise)
+      }
       AsyncFunction("captureFront") {
         view: DashcamView, incidentId: String, severity: String, consent: Boolean, promise: Promise ->
         view.captureFront(incidentId, severity, consent, promise)

@@ -2,6 +2,7 @@ package witness.video
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
@@ -25,6 +26,8 @@ import expo.modules.kotlin.Promise
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.max
 
 class DashcamView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
@@ -55,7 +58,7 @@ class DashcamView(context: Context, appContext: AppContext) : ExpoView(context, 
   private val onStatus by EventDispatcher<Map<String, Any>>()
   private val cameras = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
   private var texture: SurfaceTexture? = null
-  private var capture: Capture? = null
+  @Volatile private var capture: Capture? = null
   private var saving = false
   private var previewSize: Size? = null
   override val shouldUseAndroidLayout = true
@@ -158,6 +161,51 @@ class DashcamView(context: Context, appContext: AppContext) : ExpoView(context, 
         reject(promise, failure.message ?: "Impossible de lancer la caméra avant.")
       }
     }
+  }
+
+  /** Image actuelle de l'aperçu, en petit (lue sur le fil de l'interface). */
+  private fun snapshot(): Bitmap? {
+    var image: Bitmap? = null
+    val done = CountDownLatch(1)
+    post {
+      try {
+        if (preview.isAvailable && preview.width > 0) {
+          val width = 480
+          val height = max(1, width * preview.height / preview.width)
+          image = preview.getBitmap(width, height)
+        }
+      } finally {
+        done.countDown()
+      }
+    }
+    done.await(1, TimeUnit.SECONDS)
+    return image
+  }
+
+  /**
+   * F08 : pendant l'enregistrement de l'habitacle, analyse `samples` images espacées de `intervalMs`
+   * (visages, yeux, mouvement). Attend jusqu'à 5 s que la caméra avant soit prête.
+   */
+  fun observeCabin(samples: Int, intervalMs: Long, promise: Promise) {
+    Thread {
+      try {
+        val deadline = SystemClock.uptimeMillis() + 5_000
+        while (SystemClock.uptimeMillis() < deadline && capture?.let { it.front && it.ready } != true) {
+          Thread.sleep(100)
+        }
+        check(capture?.front == true) { "Caméra avant non démarrée." }
+        Thread.sleep(500) // laisse l'exposition se régler
+        val images = ArrayList<Bitmap>()
+        repeat(samples.coerceIn(2, 10)) { index ->
+          if (index > 0) Thread.sleep(intervalMs.coerceIn(200L, 2_000L))
+          snapshot()?.let(images::add)
+        }
+        check(images.size >= 2) { "Aperçu caméra indisponible." }
+        promise.resolve(CabinWatcher.analyze(images))
+      } catch (failure: Exception) {
+        promise.reject("ERR_CABIN", failure.message ?: "Analyse de l’habitacle impossible.", failure)
+      }
+    }.apply { name = "WitnessCabin" }.start()
   }
 
   @SuppressLint("MissingPermission")

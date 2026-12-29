@@ -14,6 +14,8 @@ export type Dashcam = {
   stop(): Promise<void>;
   preserveRear(incidentId: string): Promise<string>;
   captureFront(incidentId: string, severity: Severity, consent: boolean): Promise<string>;
+  /** F08 : analyse ML Kit de l'aperçu avant pendant la capture de l'habitacle (JSON). */
+  observeCabin?(samples: number, intervalMs: number): Promise<string>;
 };
 
 type DashcamProps = ViewProps & {

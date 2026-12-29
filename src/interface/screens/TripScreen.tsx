@@ -253,7 +253,7 @@ export default function TripScreen({
           </View>
           <Toggle
             label="Occupant sans réaction"
-            hint="L’IA simulée signale un occupant immobile, yeux fermés : le compte à rebours se raccourcit."
+            hint="Force le résultat de l’IA : occupant immobile, yeux fermés (le compte à rebours se raccourcit). Désactivé : la vraie détection des yeux par la caméra avant est utilisée."
             value={demo.scenario === 'unresponsive'}
             onChange={value => demo.setScenario(value ? 'unresponsive' : 'responsive')}
           />

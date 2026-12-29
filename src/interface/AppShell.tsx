@@ -17,6 +17,7 @@ import ProfileScreen from './screens/ProfileScreen';
 import TripScreen from './screens/TripScreen';
 import { startSensors } from '../sensors';
 import { useIncidentFlow } from './useIncidentFlow';
+import { createCameraObservations, withDemoOverride } from './cabinObservations';
 import { Button, colors, styles } from './ui';
 
 type Route = 'trip' | 'profile' | 'camera-tools';
@@ -37,7 +38,6 @@ export default function AppShell({ api: providedApi }: { api?: IncidentApi }) {
   const [scenario, setScenario] = useState<ObservationScenario>('responsive');
   const scenarioRef = useRef(scenario);
   scenarioRef.current = scenario;
-  const observations = useMemo(() => createMockObservations(() => scenarioRef.current), []);
   const [offline, setOffline] = useState(false);
   useEffect(() => { mock.offline = offline; }, [mock, offline]);
 
@@ -48,6 +48,12 @@ export default function AppShell({ api: providedApi }: { api?: IncidentApi }) {
   const [tripActive, setTripActive] = useState(false);
   const [tripId, setTripId] = useState<string>();
   const dashcam = useRef<Dashcam>(null);
+  // F08 : vraie IA (ML Kit) ; le réglage de démonstration peut forcer « occupant sans réaction ».
+  const observations = useMemo(() => withDemoOverride(
+    createCameraObservations(dashcam),
+    createMockObservations(() => 'unresponsive'),
+    () => scenarioRef.current === 'unresponsive',
+  ), []);
   const lastSpeed = useRef<SpeedSample | undefined>(undefined);
 
   useEffect(() => {
@@ -194,7 +200,7 @@ export default function AppShell({ api: providedApi }: { api?: IncidentApi }) {
           dismiss: () => void flow.dismiss(),
           callEmergency: flow.callEmergency,
           closeAlert: flow.closeAlert,
-          cancelAutoCall: flow.cancelAutoCall,
+          stopVoice: flow.stopVoice,
         }}
       />
       <RecoveryPrompt

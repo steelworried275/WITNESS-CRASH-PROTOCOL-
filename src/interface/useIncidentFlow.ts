@@ -1,22 +1,21 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { Accelerometer } from 'expo-sensors';
 import { listClips, newIncidentId, queueClip, runUploadQueue, type Dashcam } from '../video';
 import { detection } from '../shared/detection';
 import type { IncidentApi } from '../shared/incidentApi';
 import type { ObservationProvider } from '../shared/observations';
 import type { CollisionEvent, DriverProfile, IncidentTicket, Observation, Priority } from '../shared/types';
 import { clockOffset, LOCAL_COUNTDOWN_MS, remainingMs, shortenOnly } from './logic/countdown';
-import { alertRecipients, alertSmsText, AUTO_CALL_DELAY_MS, autoCallTarget, phoneMoved, type Acceleration } from './logic/emergency';
-import { call, canCall, canSendSms, sendSms, setIncidentScreen } from './emergencyNative';
+import { alertRecipients, alertSmsText, autoCallTarget, callMessage, mergeSmsStatus, type SmsStatus } from './logic/emergency';
+import { call, canCall, canSendSms, sendSmsReliably, setIncidentScreen, speakDuringCall, stopSpeaking } from './emergencyNative';
 import { clearPendingIncident, loadPendingIncident, savePendingIncident, type PendingIncident } from './pendingIncident';
 
 export type FlowPhase = 'idle' | 'severe' | 'minor' | 'alert';
 export type CabinState = 'waiting' | 'recording' | 'saved' | 'failed' | 'no-consent';
-/** SMS envoyés par le téléphone lui-même, après l'alerte. */
-export type PhoneSms = 'off' | 'sending' | 'sent' | 'partial' | 'failed' | 'unavailable';
-/** Appel automatique du premier contact si personne ne réagit après l'alerte. */
-export type AutoCall = { state: 'off' } | { state: 'pending'; at: number; name: string } |
-  { state: 'cancelled'; reason: string } | { state: 'done'; name: string };
+/** SMS envoyés par le téléphone lui-même, après l'alerte : 'off', non autorisés, ou un suivi par numéro. */
+export type PhoneSms = 'off' | 'unavailable' | Record<string, SmsStatus>;
+/** Appel automatique du premier contact, lancé dès la fin du compte à rebours sans réaction. */
+export type AutoCall = { state: 'off' } | { state: 'speaking'; name: string; direct: boolean } |
+  { state: 'done'; name: string; direct: boolean };
 
 export type FlowState = {
   phase: FlowPhase;
@@ -310,65 +309,46 @@ export function useIncidentFlow({ api, observations, profile, dashcam, tripActiv
   }, [incidentActive]);
   useEffect(() => () => setIncidentScreen(false), []);
 
-  /** L'appel automatique n'a pas lieu : quelqu'un a réagi. */
-  const cancelAutoCall = useCallback((reason = 'Appel automatique annulé.') => {
-    if (current.current.autoCall.state === 'pending') update({ autoCall: { state: 'cancelled', reason } });
+  /** Arrête le message vocal de l'appel automatique. */
+  const stopVoice = useCallback(() => {
+    stopSpeaking();
+    const auto = current.current.autoCall;
+    if (auto.state === 'speaking') update({ autoCall: { state: 'done', name: auto.name, direct: auto.direct } });
   }, [update]);
 
-  // À l'alerte : SMS depuis la carte SIM (sans internet), puis appel automatique si personne ne réagit.
+  // Fin du compte à rebours sans réaction : SMS depuis la carte SIM (même sans internet)
+  // et, tout de suite après, appel du premier contact sur haut-parleur avec un message vocal.
   const alertedIncident = state.phase === 'alert' ? state.incidentId : undefined;
   useEffect(() => {
     if (!alertedIncident) return;
     const { profile: driver } = latest.current;
     if (!driver.autoAlerts) return;
-    const target = autoCallTarget(driver);
-    if (target && canCall()) {
-      update({ autoCall: { state: 'pending', at: Date.now() + AUTO_CALL_DELAY_MS, name: target.name } });
-    }
     const recipients = alertRecipients(driver);
-    if (!recipients.length) return;
-    if (!canSendSms()) {
-      update({ phoneSms: 'unavailable' });
-      return;
+    if (recipients.length && !canSendSms()) update({ phoneSms: 'unavailable' });
+    else if (recipients.length) {
+      update({ phoneSms: Object.fromEntries(recipients.map(number => [number, 'sending' as SmsStatus])) });
+      void sendSmsReliably(
+        recipients,
+        alertSmsText(driver, current.current.collision),
+        (number, status) => setState(previous => {
+          const statuses = previous.phoneSms;
+          if (previous.incidentId !== alertedIncident || typeof statuses !== 'object') return previous;
+          return { ...previous, phoneSms: { ...statuses, [number]: mergeSmsStatus(statuses[number], status) } };
+        }),
+        () => current.current.incidentId !== alertedIncident,
+      );
     }
-    update({ phoneSms: 'sending' });
-    const text = alertSmsText(driver, current.current.collision);
-    void Promise.allSettled(recipients.map(number => sendSms(number, text))).then(results => {
-      if (current.current.incidentId !== alertedIncident) return;
-      const sent = results.filter(result => result.status === 'fulfilled').length;
-      update({ phoneSms: sent === results.length ? 'sent' : sent ? 'partial' : 'failed' });
-    });
+    const target = autoCallTarget(driver);
+    if (!target || !canCall()) return;
+    const direct = call(target.phone);
+    if (direct) speakDuringCall(callMessage(driver));
+    update({ autoCall: direct ? { state: 'speaking', name: target.name, direct } : { state: 'done', name: target.name, direct } });
   }, [alertedIncident, update]);
 
-  // Compte à rebours de l'appel automatique ; un mouvement du téléphone l'annule.
-  const autoCallPending = state.autoCall.state === 'pending';
+  // Fin de l'incident : plus de message vocal.
   useEffect(() => {
-    if (!autoCallPending) return;
-    const tick = setInterval(() => {
-      const pending = current.current.autoCall;
-      setNow(Date.now());
-      if (pending.state !== 'pending' || Date.now() < pending.at) return;
-      const target = autoCallTarget(latest.current.profile);
-      if (!target) return;
-      update({ autoCall: { state: 'done', name: pending.name } });
-      call(target.phone);
-    }, 250);
-    let reference: Acceleration | undefined;
-    let subscription: { remove(): void } | undefined;
-    try {
-      Accelerometer.setUpdateInterval(200);
-      subscription = Accelerometer.addListener(sample => {
-        if (!reference) {
-          reference = sample;
-          return;
-        }
-        if (phoneMoved(reference, sample)) cancelAutoCall('Téléphone bougé : appel automatique annulé.');
-      });
-    } catch {
-      // Sans accéléromètre : seul le bouton annule l'appel.
-    }
-    return () => { clearInterval(tick); subscription?.remove(); };
-  }, [autoCallPending, cancelAutoCall, update]);
+    if (state.phase === 'idle') stopSpeaking();
+  }, [state.phase]);
 
   // L'incident est terminé : plus rien à proposer au prochain démarrage (F15).
   const previousPhase = useRef<FlowPhase>('idle');
@@ -431,7 +411,7 @@ export function useIncidentFlow({ api, observations, profile, dashcam, tripActiv
 
   return {
     state, remaining, now, notice, setNotice, cancel, declareClaim, dismiss, callEmergency, closeAlert,
-    cancelAutoCall: () => cancelAutoCall(),
+    stopVoice,
     recovery, checkRecovery, recoveryOk, recoveryClaim,
     dismissRecovery: () => finishRecovery(''),
     /** Relance les envois en attente (au démarrage d'un trajet, par exemple). */

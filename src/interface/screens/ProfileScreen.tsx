@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { KeyboardAvoidingView, ScrollView, Text, View } from 'react-native';
 import type { DriverProfile, EmergencyContact } from '../../shared/types';
-import { cleanProfile, validateProfile } from '../logic/profile';
+import { cleanProfile, normalizePhone, validateProfile } from '../logic/profile';
+import { alertRecipients, mergeSmsStatus, type SmsStatus } from '../logic/emergency';
+import { requestEmergencyPermissions, sendSmsReliably } from '../emergencyNative';
 import { Button, Card, Field, Toggle, styles } from '../ui';
 
 export default function ProfileScreen({ initial, firstLaunch, onSave, onBack, onOpenCameraTools }: {
@@ -13,6 +15,28 @@ export default function ProfileScreen({ initial, firstLaunch, onSave, onBack, on
 }) {
   const [profile, setProfile] = useState(initial);
   const [errors, setErrors] = useState<string[]>([]);
+  const [testSms, setTestSms] = useState<Record<string, SmsStatus> | 'denied' | 'none'>();
+
+  /** Vérifie avant de rouler que les SMS partent bien de ce téléphone et arrivent chez les contacts. */
+  async function sendTestSms() {
+    const numbers = alertRecipients(profile);
+    if (!numbers.length) {
+      setTestSms('none');
+      return;
+    }
+    if (!(await requestEmergencyPermissions())) {
+      setTestSms('denied');
+      return;
+    }
+    setTestSms(Object.fromEntries(numbers.map(number => [number, 'sending' as SmsStatus])));
+    const name = profile.fullName.trim() || 'un conducteur';
+    await sendSmsReliably(
+      numbers,
+      `Test Witness : vous etes contact d'urgence de ${name}. Aucune action necessaire.`,
+      (number, status) => setTestSms(previous =>
+        typeof previous === 'object' ? { ...previous, [number]: mergeSmsStatus(previous[number], status) } : previous),
+    );
+  }
 
   const set = <K extends keyof DriverProfile>(key: K) => (value: DriverProfile[K]) =>
     setProfile(previous => ({ ...previous, [key]: value }));
@@ -110,10 +134,24 @@ export default function ProfileScreen({ initial, firstLaunch, onSave, onBack, on
           />
           <Toggle
             label="SMS et appel automatiques depuis ce téléphone"
-            hint="Après une alerte, le téléphone envoie un SMS à vos contacts, même sans internet. Sans réaction 30 secondes plus tard, il appelle votre premier contact sur haut-parleur."
+            hint="Sans réaction à la fin des 30 secondes, le téléphone envoie un SMS à vos contacts (même sans internet) et appelle votre premier contact sur haut-parleur, avec un message vocal."
             value={profile.autoAlerts}
             onChange={set('autoAlerts')}
           />
+          {profile.autoAlerts && (
+            <View style={{ gap: 6 }}>
+              <Button label="Envoyer un SMS de test à mes contacts" onPress={() => void sendTestSms()} />
+              {testSms === 'none' && <Text style={styles.notice}>Ajoutez d’abord un contact avec un numéro.</Text>}
+              {testSms === 'denied' && <Text style={styles.notice}>Autorisez l’envoi de SMS pour faire le test.</Text>}
+              {typeof testSms === 'object' && Object.entries(testSms).map(([number, status]) => (
+                <Text key={number} style={styles.text}>
+                  {profile.contacts.find(contact => normalizePhone(contact.phone) === number)?.name || number} : {
+                    { sending: 'envoi…', retrying: 'nouvel essai…', sent: 'envoyé, en attente de l’accusé de réception',
+                      delivered: 'reçu ✓', undelivered: 'non remis', failed: 'échec : vérifiez le réseau et le crédit' }[status]}
+                </Text>
+              ))}
+            </View>
+          )}
         </Card>
 
         {!!errors.length && (

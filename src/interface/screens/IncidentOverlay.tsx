@@ -4,6 +4,8 @@ import { setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus } from 'expo-au
 import alarmSound from '../../../assets/sounds/alarm.wav';
 import type { DriverProfile } from '../../shared/types';
 import { displaySeconds, elapsedRatio } from '../logic/countdown';
+import { normalizePhone } from '../logic/profile';
+import { smsSummary, type SmsStatus } from '../logic/emergency';
 import type { FlowState } from '../useIncidentFlow';
 import { Button, Card, Toggle, colors, styles, topInset } from '../ui';
 
@@ -13,7 +15,7 @@ type Actions = {
   dismiss: () => void;
   callEmergency: () => void;
   closeAlert: () => void;
-  cancelAutoCall: () => void;
+  stopVoice: () => void;
 };
 
 /** Écrans d'incident, affichés par-dessus l'écran de trajet pour que la caméra continue. */
@@ -107,7 +109,11 @@ function Countdown({ state, remaining, profile, actions }: {
           {state.observation && (
             <View style={{ gap: 4 }}>
               <Text style={styles.body}>Observations de l’IA (indicatives)</Text>
-              <Text style={styles.text}>Occupants détectés : {state.observation.occupants}</Text>
+              <Text style={styles.text}>
+                {state.observation.occupants
+                  ? `Visages détectés : ${state.observation.occupants}`
+                  : 'Aucun visage détecté (cadrage, lumière ou lunettes).'}
+              </Text>
               {state.observation.eyesOpen !== undefined &&
                 <Text style={styles.text}>Yeux ouverts : {state.observation.eyesOpen ? 'oui' : 'non'}</Text>}
               {state.observation.moving !== undefined &&
@@ -175,18 +181,16 @@ function MinorIncident({ state, profile, actions }: {
   );
 }
 
-function phoneSmsText(state: FlowState, names: string) {
-  switch (state.phoneSms) {
-    case 'sending': return `Envoi d’un SMS à ${names} depuis ce téléphone…`;
-    case 'sent': return `SMS envoyé à ${names} depuis ce téléphone, avec votre position.`;
-    case 'partial': return 'SMS envoyé à une partie de vos contacts seulement.';
-    case 'failed': return 'Le téléphone n’a pas pu envoyer le SMS (pas de réseau ?).';
-    case 'unavailable': return 'SMS depuis le téléphone non autorisé : autorisez les SMS dans les paramètres de Witness.';
-    default: return '';
-  }
-}
+const smsLabel: Record<SmsStatus, string> = {
+  sending: 'envoi…',
+  retrying: 'pas de réseau, nouvel essai…',
+  sent: 'envoyé',
+  delivered: 'reçu ✓',
+  undelivered: 'envoyé, non remis',
+  failed: 'échec',
+};
 
-function AlertSent({ state, now, profile, actions }: {
+function AlertSent({ state, profile, actions }: {
   state: FlowState;
   now: number;
   profile: DriverProfile;
@@ -194,35 +198,54 @@ function AlertSent({ state, now, profile, actions }: {
 }) {
   const sent = state.alertSentByServer;
   const names = profile.contacts.map(contact => contact.name).join(', ');
-  const phoneSms = phoneSmsText(state, names || 'vos contacts');
+  const statuses = typeof state.phoneSms === 'object' ? state.phoneSms : undefined;
+  const summary = statuses ? smsSummary(statuses) : undefined;
+  const phoneSent = !!summary?.reached;
+  const contactName = (number: string) =>
+    profile.contacts.find(contact => normalizePhone(contact.phone) === number)?.name || number;
   const autoCall = state.autoCall;
-  const callIn = autoCall.state === 'pending' ? Math.max(0, Math.ceil((autoCall.at - now) / 1000)) : 0;
-  const phoneSent = state.phoneSms === 'sent' || state.phoneSms === 'partial';
   return (
     <View style={[styles.screen, local.urgent]}>
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.header}>
-          <Text style={styles.title}>{sent || phoneSent ? 'Alerte envoyée' : 'Alerte non envoyée'}</Text>
+          <Text style={styles.title}>{sent || phoneSent ? 'Alerte envoyée' : 'Alerte en cours'}</Text>
           <Text style={styles.subtitle}>
             {sent
               ? `Le serveur Witness a prévenu ${names || 'vos contacts'}.`
               : phoneSent
                 ? 'Pas de connexion internet : l’alerte est partie par SMS depuis ce téléphone.'
-                : 'Pas de connexion : l’alerte n’a pas pu partir. Appelez les secours vous-même.'}
+                : 'Pas de connexion au serveur : le téléphone essaie de prévenir vos contacts par SMS.'}
           </Text>
-          {!!phoneSms && <Text style={styles.text}>{phoneSms}</Text>}
         </View>
-        {autoCall.state === 'pending' && (
+        {statuses && (
           <Card>
-            <Text accessibilityRole="timer" style={styles.heading}>
-              Appel automatique de {autoCall.name} dans {callIn} s
-            </Text>
-            <Text style={styles.hint}>Sans réaction, le téléphone appelle ce contact sur haut-parleur.</Text>
-            <Button label="Je vais bien : annuler l’appel" kind="primary" big onPress={actions.cancelAutoCall} />
+            <Text style={styles.body}>SMS depuis ce téléphone</Text>
+            {Object.entries(statuses).map(([number, status]) => (
+              <Text key={number} style={styles.text}>{contactName(number)} : {smsLabel[status]}</Text>
+            ))}
+            {!!summary?.failed && !summary.pending && (
+              <Text style={styles.notice}>Certains SMS ne sont pas partis : appelez vous-même si vous le pouvez.</Text>
+            )}
           </Card>
         )}
-        {autoCall.state === 'cancelled' && <Text style={styles.hint}>{autoCall.reason}</Text>}
-        {autoCall.state === 'done' && <Text style={styles.text}>Appel de {autoCall.name} lancé sur haut-parleur.</Text>}
+        {state.phoneSms === 'unavailable' && (
+          <Text style={styles.notice}>SMS non autorisés : autorisez les SMS pour Witness dans les réglages Android.</Text>
+        )}
+        {autoCall.state !== 'off' && (
+          <Card>
+            <Text style={styles.body}>
+              {autoCall.direct
+                ? `Appel de ${autoCall.name} lancé sur haut-parleur.`
+                : `Appel de ${autoCall.name} : appuyez sur Appeler dans le clavier.`}
+            </Text>
+            {autoCall.state === 'speaking' && (
+              <>
+                <Text style={styles.hint}>Un message vocal explique l’accident pendant l’appel.</Text>
+                <Button label="Arrêter le message vocal" onPress={actions.stopVoice} />
+              </>
+            )}
+          </Card>
+        )}
         {state.priority === 'high' && (
           <Text style={styles.notice}>Priorité haute : un occupant ne réagissait pas.</Text>
         )}
@@ -231,7 +254,7 @@ function AlertSent({ state, now, profile, actions }: {
           kind="danger"
           big
           disabled={!profile.emergencyNumber}
-          onPress={() => { actions.cancelAutoCall(); actions.callEmergency(); }}
+          onPress={() => { actions.stopVoice(); actions.callEmergency(); }}
         />
         <Button label="Fermer" onPress={actions.closeAlert} />
       </ScrollView>
