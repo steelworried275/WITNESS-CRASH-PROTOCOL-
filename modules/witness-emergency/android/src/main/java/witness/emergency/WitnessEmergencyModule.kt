@@ -113,12 +113,16 @@ class WitnessEmergencyModule : Module() {
             if (resultCode != Activity.RESULT_OK) {
               if (done.compareAndSet(false, true)) {
                 runCatching { context.unregisterReceiver(this) }
-                val reason = when (resultCode) {
-                  SmsManager.RESULT_ERROR_NO_SERVICE -> "pas de réseau"
-                  SmsManager.RESULT_ERROR_RADIO_OFF -> "mode avion"
-                  else -> "code $resultCode"
+                // Pas de réseau ou mode avion : un nouvel essai a du sens. Sinon (crédit épuisé,
+                // refus de l'opérateur…), réessayer ne ferait que multiplier les messages de l'opérateur.
+                when (resultCode) {
+                  SmsManager.RESULT_ERROR_NO_SERVICE ->
+                    promise.reject("ERR_SMS_NO_SERVICE", "SMS non envoyé (pas de réseau).", null)
+                  SmsManager.RESULT_ERROR_RADIO_OFF ->
+                    promise.reject("ERR_SMS_NO_SERVICE", "SMS non envoyé (mode avion).", null)
+                  else ->
+                    promise.reject("ERR_SMS_REFUSED", "SMS refusé par l’opérateur (crédit ?) : code $resultCode.", null)
                 }
-                promise.reject("ERR_SMS_FAILED", "SMS non envoyé ($reason).", null)
               }
             } else if (remaining.decrementAndGet() == 0 && done.compareAndSet(false, true)) {
               runCatching { context.unregisterReceiver(this) }
