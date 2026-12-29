@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { alertRecipients, alertSmsText, autoCallTarget, phoneMoved } from '../src/interface/logic/emergency.ts';
+import { alertRecipients, alertSmsText, autoCallTarget, callMessage, mergeSmsStatus, smsSummary } from '../src/interface/logic/emergency.ts';
 import { emptyProfile } from '../src/interface/logic/profile.ts';
 
 const profile = {
@@ -42,8 +42,21 @@ test('the automatic call goes to the first contact with a number', () => {
   assert.equal(autoCallTarget(emptyProfile), undefined);
 });
 
-test('picking up the phone cancels the call; a phone lying still does not', () => {
-  const still = { x: 0, y: 0, z: 1 };
-  assert.equal(phoneMoved(still, { x: 0.05, y: -0.04, z: 1.03 }), false);
-  assert.equal(phoneMoved(still, { x: 0.4, y: 0.2, z: 0.8 }), true);
+test('an SMS status never goes backwards, but a failed send can be retried', () => {
+  assert.equal(mergeSmsStatus('delivered', 'sent'), 'delivered');
+  assert.equal(mergeSmsStatus('sent', 'delivered'), 'delivered');
+  assert.equal(mergeSmsStatus('retrying', 'failed'), 'failed');
+  assert.equal(mergeSmsStatus('failed', 'retrying'), 'failed');
+  assert.equal(mergeSmsStatus(undefined, 'sending'), 'sending');
+});
+
+test('the alert screen knows how many contacts were reached', () => {
+  assert.deepEqual(smsSummary({ a: 'delivered', b: 'sent', c: 'retrying', d: 'failed' }), {
+    total: 4, reached: 2, pending: 1, failed: 1,
+  });
+});
+
+test('the spoken message names the driver and points to the SMS', () => {
+  assert.match(callMessage(profile), /Yassine Bensmida a eu un accident grave/);
+  assert.match(callMessage(profile), /SMS/);
 });
