@@ -32,6 +32,9 @@ export interface IncidentApi {
   /** « Je vais bien » : annule l'alerte si elle n'est pas encore partie. */
   cancelIncident(incidentId: string): Promise<IncidentTicket>;
 
+  /** Destinataires auxquels la SIM a déjà transmis le SMS. */
+  confirmPhoneSms?(incidentId: string, recipients: string[]): Promise<void>;
+
   /** Observation de l'IA : peut seulement rendre l'alerte plus urgente. */
   escalateIncident(incidentId: string, observation: Observation): Promise<IncidentTicket>;
 

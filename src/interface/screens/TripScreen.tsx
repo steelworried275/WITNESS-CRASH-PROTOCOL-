@@ -5,10 +5,11 @@ import * as Battery from 'expo-battery';
 import { getRecordingPermissionsAsync, requestRecordingPermissionsAsync } from 'expo-audio';
 import { requestEmergencyPermissions } from '../emergencyNative';
 import SoundMeter from '../SoundMeter';
+import SosButton from './SosButton';
 import { DashcamPreview, type Dashcam, type VideoStatus } from '../../video';
 import { detection } from '../../shared/detection';
 import type { ObservationScenario } from '../../shared/mocks/mockObservations';
-import type { DriverProfile, Severity } from '../../shared/types';
+import type { DriverProfile, GeoPoint, Severity } from '../../shared/types';
 import { nextAutoTrip, type AutoTripState } from '../logic/trip';
 import { Button, Card, Toggle, colors, styles } from '../ui';
 
@@ -31,7 +32,7 @@ export type DemoControls = {
 };
 
 export default function TripScreen({
-  profile, dashcam, tripActive, setTripActive, notice, onProfile, demo, liveServer, onLowBatteryHeartbeat,
+  profile, dashcam, tripActive, setTripActive, notice, onProfile, demo, liveServer, sosLocation, onLowBatteryHeartbeat,
 }: {
   profile: DriverProfile;
   dashcam: RefObject<Dashcam | null>;
@@ -42,6 +43,7 @@ export default function TripScreen({
   demo: DemoControls;
   /** Vrai : serveur Supabase réel ; faux : serveur fictif de démonstration. */
   liveServer: boolean;
+  sosLocation: () => GeoPoint | undefined;
   /** F16 : dernier battement avec la position quand la batterie devient faible. */
   onLowBatteryHeartbeat: () => void;
 }) {
@@ -182,6 +184,7 @@ export default function TripScreen({
           <Button label="Profil" onPress={onProfile} />
         </View>
 
+        <SosButton profile={profile} location={sosLocation} />
         <Card>
           <View style={styles.row}>
             <View style={[styles.badge, tripActive && { backgroundColor: colors.accent }]}>
@@ -221,12 +224,12 @@ export default function TripScreen({
             ? <Button label="Terminer le trajet" onPress={() => setTripActive(false)} big />
             : <Button label="Démarrer un trajet" kind="primary" onPress={() => void startTrip()} big />}
           <Text style={styles.hint}>
-            Gardez Witness ouvert pendant la conduite : Android arrête la caméra quand l’application passe en arrière-plan.
+            Gardez Witness ouvert pendant la conduite. La détection et la caméra sont mises en pause en arrière-plan.
           </Text>
           <Text style={styles.hint}>
             {liveServer
-              ? 'Serveur : connecté à Witness (alertes SMS réelles à vos contacts).'
-              : 'Serveur : démonstration, aucune alerte réelle n’est envoyée.'}
+              ? 'Relais serveur configuré pour les accidents détectés.'
+              : 'Relais serveur indisponible. Le SOS utilise votre réseau mobile.'}
           </Text>
         </Card>
 
@@ -239,8 +242,7 @@ export default function TripScreen({
         <Card>
           <Text style={styles.heading}>Mode démonstration</Text>
           <Text style={styles.hint}>
-            Simule les événements des capteurs, exactement comme les capteurs les envoient.
-            {liveServer ? ' Attention : avec le serveur réel, un accident grave non annulé envoie un vrai SMS à vos contacts.' : ''}
+            Simule un accident et affiche le parcours d’alerte sans contacter vos proches.
           </Text>
           <View style={styles.actions}>
             <Button label="Accident mineur" disabled={!tripActive} onPress={() => simulate('minor')} />
@@ -257,14 +259,12 @@ export default function TripScreen({
             value={demo.scenario === 'unresponsive'}
             onChange={value => demo.setScenario(value ? 'unresponsive' : 'responsive')}
           />
-          {!liveServer && (
-            <Toggle
-              label="Serveur injoignable"
-              hint="Teste le compte à rebours hors connexion."
-              value={demo.offline}
-              onChange={demo.setOffline}
-            />
-          )}
+          <Toggle
+            label="Serveur injoignable"
+            hint="Teste le compte à rebours hors connexion."
+            value={demo.offline}
+            onChange={demo.setOffline}
+          />
         </Card>
       </ScrollView>
     </View>

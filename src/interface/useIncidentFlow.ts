@@ -1,37 +1,40 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { Accelerometer } from 'expo-sensors';
+import { AppState } from 'react-native';
 import { listClips, newIncidentId, queueClip, runUploadQueue, type Dashcam } from '../video';
 import { detection } from '../shared/detection';
 import type { IncidentApi } from '../shared/incidentApi';
 import type { ObservationProvider } from '../shared/observations';
 import type { CollisionEvent, DriverProfile, IncidentTicket, Observation, Priority } from '../shared/types';
 import { clockOffset, LOCAL_COUNTDOWN_MS, remainingMs, shortenOnly } from './logic/countdown';
-import { alertRecipients, alertSmsText, AUTO_CALL_DELAY_MS, autoCallTarget, phoneMoved, type Acceleration } from './logic/emergency';
-import { call, canCall, canSendSms, sendSms, setIncidentScreen } from './emergencyNative';
+import { alertRecipients, alertSmsText, AUTO_CALL_DELAY_MS, emergencyCallNumber, sendToContacts, unsentRecipients, waitForServerSms, type CallAttempt, type PhoneSms } from './logic/emergency';
+import { call, canSendSms, requestEmergencyPermissions, sendSms, setIncidentScreen } from './emergencyNative';
 import { clearPendingIncident, loadPendingIncident, savePendingIncident, type PendingIncident } from './pendingIncident';
+import { completeEmergencyAction, pendingEmergencyActions, queueEmergencyAction } from './pendingEmergencyActions';
 
 export type FlowPhase = 'idle' | 'severe' | 'minor' | 'alert';
 export type CabinState = 'waiting' | 'recording' | 'saved' | 'failed' | 'no-consent';
-/** SMS envoyés par le téléphone lui-même, après l'alerte. */
-export type PhoneSms = 'off' | 'sending' | 'sent' | 'partial' | 'failed' | 'unavailable';
-/** Appel automatique du premier contact si personne ne réagit après l'alerte. */
-export type AutoCall = { state: 'off' } | { state: 'pending'; at: number; name: string } |
-  { state: 'cancelled'; reason: string } | { state: 'done'; name: string };
+export type AutoCall = { state: 'off' | 'cancelled' } | { state: 'pending'; at: number; number: string } |
+  { state: 'requesting'; number: string } | { state: CallAttempt; number: string };
 
 export type FlowState = {
   phase: FlowPhase;
   incidentId?: string;
+  tripId?: string;
   collision?: CollisionEvent;
-  /** Échéance de l'alerte, sur l'horloge du serveur (ou du téléphone hors connexion). */
+  /** Échéance d'alerte sur l'horloge du téléphone, ajustée uniquement à la baisse. */
   deadlineAt?: number;
-  offset: number;
-  /** Vrai tant que le serveur n'a pas confirmé la réception de l'incident. */
+  /** Dernière requête en échec ou serveur encore inconnu. */
   offline: boolean;
+  reported?: boolean;
   priority: Priority;
   observation?: Observation | null;
   cabin: CabinState;
-  /** L'alerte est partie par le serveur (faux = hors connexion, appel manuel nécessaire). */
-  alertSentByServer?: boolean;
+  serverSms?: IncidentTicket['smsStatus'];
+  serverRecipients: string[];
+  phoneRecipients: string[];
+  retryRecipients: string[];
+  smsAttempted?: boolean;
+  callAttempted?: boolean;
   phoneSms: PhoneSms;
   autoCall: AutoCall;
   busy: boolean;
@@ -39,10 +42,11 @@ export type FlowState = {
 };
 
 const idle: FlowState = {
-  phase: 'idle', offset: 0, offline: false, priority: 'normal', cabin: 'waiting', busy: false,
-  phoneSms: 'off', autoCall: { state: 'off' },
+  phase: 'idle', offline: false, priority: 'normal', cabin: 'waiting', busy: false,
+  phoneSms: 'off', autoCall: { state: 'off' }, serverRecipients: [], phoneRecipients: [], retryRecipients: [],
 };
 const OFFLINE_ESCALATED_MS = 10_000;
+const RESUME_ALERT_MS = 5 * 60_000;
 
 function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
@@ -55,8 +59,9 @@ function message(error: unknown) {
 /** Incident retrouvé au redémarrage de l'application (F15). */
 export type Recovery = PendingIncident & { status?: IncidentTicket['status']; busy: boolean; error?: string };
 
-export function useIncidentFlow({ api, observations, profile, dashcam, tripActive, tripId }: {
+export function useIncidentFlow({ api, demoApi, observations, profile, dashcam, tripActive, tripId }: {
   api: IncidentApi;
+  demoApi: IncidentApi;
   observations: ObservationProvider;
   profile: DriverProfile;
   dashcam: RefObject<Dashcam | null>;
@@ -68,55 +73,92 @@ export function useIncidentFlow({ api, observations, profile, dashcam, tripActiv
   const [now, setNow] = useState(Date.now());
   const [notice, setNotice] = useState('');
   const current = useRef(state);
-  current.current = state;
   const [recovery, setRecovery] = useState<Recovery>();
-  const latest = useRef({ profile, tripActive, api, observations, tripId });
-  latest.current = { profile, tripActive, api, observations, tripId };
+  const latest = useRef({ profile, tripActive, api, demoApi, observations, tripId });
+  latest.current = { profile, tripActive, api, demoApi, observations, tripId };
+  const server = useCallback(() => current.current.collision?.simulated ? latest.current.demoApi : latest.current.api, []);
 
-  const update = useCallback((change: Partial<FlowState>) => {
-    setState(previous => ({ ...previous, ...change }));
+  const commit = useCallback((next: FlowState) => {
+    const previous = current.current;
+    current.current = next;
+    setState(next);
+    if (next.incidentId && next.collision && !next.collision.simulated) {
+      const callAt = next.autoCall.state === 'pending' ? next.autoCall.at : undefined;
+      const previousCallAt = previous.autoCall.state === 'pending' ? previous.autoCall.at : undefined;
+      if (previous.incidentId !== next.incidentId || previous.deadlineAt !== next.deadlineAt
+        || previous.smsAttempted !== next.smsAttempted || previous.callAttempted !== next.callAttempted || previousCallAt !== callAt
+        || previous.phoneRecipients !== next.phoneRecipients || previous.retryRecipients !== next.retryRecipients) {
+        void savePendingIncident({
+          incidentId: next.incidentId, severity: next.collision.severity, detectedAt: next.collision.detectedAt,
+          tripId: next.tripId, collision: next.collision, deadlineAt: next.deadlineAt,
+          smsAttempted: next.smsAttempted, callAttempted: next.callAttempted, callAt,
+          phoneRecipients: next.phoneRecipients, retryRecipients: next.retryRecipients,
+        }).catch(() => {});
+      }
+    } else if (previous.incidentId && !previous.collision?.simulated && next.phase === 'idle') {
+      void clearPendingIncident().catch(() => {});
+    }
   }, []);
+
+  const update = useCallback((change: Partial<FlowState>, incidentId?: string) => {
+    if (incidentId && current.current.incidentId !== incidentId) return;
+    commit({ ...current.current, ...change });
+  }, [commit]);
 
   /** Applique une réponse du serveur à l'incident en cours. */
   const apply = useCallback((ticket: IncidentTicket, receivedAt: number) => {
     if (current.current.incidentId !== ticket.id) return;
-    const offset = clockOffset(ticket.serverNow, receivedAt);
     switch (ticket.status) {
-      case 'alert_sent':
-        update({ phase: 'alert', offline: false, offset, priority: ticket.priority, alertSentByServer: true, busy: false });
-        break;
       case 'cancelled':
-        setState(idle);
+        commit(idle);
         setNotice('Alerte annulée. Bonne route.');
         break;
       case 'claim_sent':
-        setState(idle);
+        commit(idle);
         setNotice('Déclaration envoyée à votre assureur.');
         break;
       case 'dismissed':
-        setState(idle);
+        commit(idle);
         setNotice('Incident ignoré. Le clip reste sur le téléphone.');
         break;
-      default:
-        update({ offline: false, offset, priority: ticket.priority, deadlineAt: ticket.deadlineAt ?? current.current.deadlineAt });
+      default: {
+        const currentDeadline = current.current.deadlineAt;
+        const trusted = server().live === true;
+        const proposed = ticket.deadlineAt === undefined ? currentDeadline : ticket.deadlineAt - clockOffset(ticket.serverNow, receivedAt);
+        update({
+          offline: !trusted && !current.current.collision?.simulated,
+          reported: true,
+          priority: current.current.priority === 'high' ? 'high' : ticket.priority,
+          deadlineAt: currentDeadline === undefined || proposed === undefined ? proposed : shortenOnly(currentDeadline, proposed),
+          serverSms: trusted ? ticket.smsStatus : undefined,
+          serverRecipients: trusted ? ticket.smsRecipients ?? [] : [],
+        }, ticket.id);
+      }
     }
-  }, [update]);
+  }, [commit, server, update]);
 
-  const report = useCallback(async () => {
-    const { incidentId, collision } = current.current;
+  const reporting = useRef(new Map<string, Promise<void>>());
+  const report = useCallback(() => {
+    const { incidentId, collision, tripId } = current.current;
     if (!incidentId || !collision) return;
-    try {
-      const ticket = await latest.current.api.reportIncident({
-        incidentId,
-        tripId: latest.current.tripId,
-        collision,
-        profile: latest.current.profile,
-      });
+    const existing = reporting.current.get(incidentId);
+    if (existing) return existing;
+    const incidentApi = server();
+    const request = incidentApi.reportIncident({
+      incidentId,
+      tripId,
+      collision,
+      profile: latest.current.profile,
+    }).then(async ticket => {
       apply(ticket, Date.now());
-    } catch {
-      update({ offline: true });
-    }
-  }, [apply, update]);
+      const observation = current.current.incidentId === incidentId ? current.current.observation : null;
+      if (ticket.status === 'countdown' && observation?.unresponsive) {
+        await incidentApi.escalateIncident(incidentId, observation).then(result => apply(result, Date.now())).catch(() => {});
+      }
+    }, () => update({ offline: true }, incidentId)).finally(() => reporting.current.delete(incidentId));
+    reporting.current.set(incidentId, request);
+    return request;
+  }, [apply, server, update]);
 
   /** Observations facultatives de l'IA : elles peuvent seulement accélérer l'alerte (RG01). */
   const observe = useCallback(async (incidentId: string) => {
@@ -129,20 +171,16 @@ export function useIncidentFlow({ api, observations, profile, dashcam, tripActiv
     if (!observation || current.current.incidentId !== incidentId || current.current.phase !== 'severe') return;
     update({ observation });
     if (!observation.unresponsive) return;
-    if (current.current.offline) {
-      const deadline = current.current.deadlineAt ?? Date.now() + LOCAL_COUNTDOWN_MS;
-      update({ deadlineAt: shortenOnly(deadline, Date.now() + OFFLINE_ESCALATED_MS), priority: 'high' });
-      return;
+    const deadline = current.current.deadlineAt ?? Date.now() + LOCAL_COUNTDOWN_MS;
+    update({ deadlineAt: shortenOnly(deadline, Date.now() + OFFLINE_ESCALATED_MS), priority: 'high' }, incidentId);
+    if (current.current.reported) {
+      await server().escalateIncident(incidentId, observation).then(ticket => apply(ticket, Date.now())).catch(() => {});
     }
-    try {
-      apply(await latest.current.api.escalateIncident(incidentId, observation), Date.now());
-    } catch {
-      update({ priority: 'high' });
-    }
-  }, [apply, update]);
+  }, [apply, server, update]);
 
   /** F11 : les clips de l'incident partent vers le serveur, en reprenant après une coupure. */
   const upload = useCallback(async (incidentId: string) => {
+    if (current.current.incidentId === incidentId && current.current.collision?.simulated) return;
     try {
       const clips = (await listClips()).filter(clip => clip.incidentId === incidentId);
       await Promise.all(clips.map(clip => queueClip(clip)));
@@ -154,10 +192,10 @@ export function useIncidentFlow({ api, observations, profile, dashcam, tripActiv
   }, []);
 
   /** Caméra : clip arrière, puis habitacle si les occupants ont donné leur accord. */
-  const film = useCallback(async (incidentId: string, severe: boolean) => {
+  const film = useCallback(async (incidentId: string, severe: boolean, simulated: boolean) => {
     const camera = dashcam.current;
     if (!camera) {
-      if (severe) update({ cabin: 'failed' });
+      if (severe) update({ cabin: 'failed' }, incidentId);
       return;
     }
     try {
@@ -168,12 +206,12 @@ export function useIncidentFlow({ api, observations, profile, dashcam, tripActiv
     // Accident mineur : rien ne part avant la confirmation du conducteur (RG03).
     if (!severe) return;
     if (!latest.current.profile.cabinConsent) {
-      update({ cabin: 'no-consent' });
-      void upload(incidentId);
+      update({ cabin: 'no-consent' }, incidentId);
+      if (!simulated) void upload(incidentId);
       return;
     }
-    update({ cabin: 'recording' });
-    void observe(incidentId);
+    update({ cabin: 'recording' }, incidentId);
+    if (simulated) void observe(incidentId);
     try {
       await camera.captureFront(incidentId, 'severe', true);
       if (current.current.incidentId === incidentId) update({ cabin: 'saved' });
@@ -183,7 +221,7 @@ export function useIncidentFlow({ api, observations, profile, dashcam, tripActiv
       // La capture avant arrête le tampon arrière : on le relance si le trajet continue.
       if (latest.current.tripActive) camera.startRear().catch(() => {});
       // Accident grave : clips arrière et habitacle envoyés sans attendre (preuves, F11).
-      void upload(incidentId);
+      if (!simulated) void upload(incidentId);
     }
   }, [dashcam, observe, update, upload]);
 
@@ -195,24 +233,19 @@ export function useIncidentFlow({ api, observations, profile, dashcam, tripActiv
       ...idle,
       phase: severe ? 'severe' : 'minor',
       incidentId,
+      tripId: latest.current.tripId,
       collision,
       // Compte à rebours affiché tout de suite, remplacé par celui du serveur dès sa réponse.
       deadlineAt: severe ? Date.now() + LOCAL_COUNTDOWN_MS : undefined,
       offline: true,
       cabin: severe ? 'waiting' : 'no-consent',
     };
-    current.current = next;
-    setState(next);
+    setNow(Date.now());
+    commit(next);
     setNotice('');
-    void savePendingIncident({
-      incidentId,
-      severity: collision.severity,
-      detectedAt: collision.detectedAt,
-      tripId: latest.current.tripId,
-    }).catch(() => {});
     void report();
-    void film(incidentId, severe);
-  }, [film, report]);
+    void film(incidentId, severe, collision.simulated === true);
+  }, [commit, film, report]);
 
   // Détections du membre 2, prises en compte seulement pendant un trajet.
   useEffect(() => {
@@ -220,58 +253,112 @@ export function useIncidentFlow({ api, observations, profile, dashcam, tripActiv
     return detection.collision.on(start);
   }, [tripActive, start]);
 
-  // Horloge d'affichage et suivi du serveur pendant le compte à rebours.
+  // L'horloge locale continue même si le serveur répond sans faire avancer l'incident.
+  const timing = state.phase === 'severe' || state.phase === 'alert';
   useEffect(() => {
-    if (state.phase !== 'severe') return;
+    if (!timing) return;
+    const incidentId = state.incidentId!;
     const tick = setInterval(() => setNow(Date.now()), 250);
-    const poll = setInterval(() => {
-      const { incidentId, offline } = current.current;
-      if (!incidentId) return;
-      if (offline) {
-        void report();
-        return;
+    let polling = false;
+    const poll = setInterval(async () => {
+      const active = current.current;
+      if (polling || active.incidentId !== incidentId || (!server().live && !active.collision?.simulated)
+        || active.serverSms === 'accepted' || active.serverSms === 'partial' || active.serverSms === 'failed') return;
+      polling = true;
+      try {
+        if (current.current.reported) apply(await server().getIncident(incidentId), Date.now());
+        else await report();
+      } catch {
+        update({ offline: true }, incidentId);
+      } finally {
+        polling = false;
       }
-      latest.current.api.getIncident(incidentId)
-        .then(ticket => apply(ticket, Date.now()))
-        .catch(() => update({ offline: true }));
     }, 1_000);
-    return () => { clearInterval(tick); clearInterval(poll); };
-  }, [state.phase, apply, report, update]);
+    const appState = AppState.addEventListener('change', status => {
+      if (status === 'active') setNow(Date.now());
+    });
+    return () => { clearInterval(tick); clearInterval(poll); appState.remove(); };
+  }, [timing, state.incidentId, apply, report, server, update]);
 
-  const remaining = state.deadlineAt === undefined ? 0 : remainingMs(state.deadlineAt, state.offset, now);
+  const remaining = state.deadlineAt === undefined ? 0 : remainingMs(state.deadlineAt, 0, now);
 
-  // Hors connexion, le téléphone ne peut pas envoyer le SMS : on passe à l'écran d'appel.
   useEffect(() => {
-    if (state.phase === 'severe' && state.offline && remaining === 0) {
-      update({ phase: 'alert', alertSentByServer: false });
+    if (remaining !== 0 || current.current.phase !== 'severe' || current.current.busy) return;
+    const active = current.current;
+    const { profile: driver } = latest.current;
+    const number = emergencyCallNumber(driver);
+    const autoCall = active.autoCall.state !== 'off' ? active.autoCall
+      : driver.autoAlerts && !active.collision?.simulated && !active.callAttempted && number
+        ? { state: 'pending' as const, at: (active.deadlineAt ?? now) + AUTO_CALL_DELAY_MS, number } : idle.autoCall;
+    update({ phase: 'alert', autoCall });
+  }, [state.phase, state.busy, remaining, now, update]);
+
+  const syncing = useRef(false);
+  const syncEmergencyActions = useCallback(async () => {
+    const { api: backend } = latest.current;
+    if (syncing.current || !backend.live) return;
+    syncing.current = true;
+    try {
+      for (const action of pendingEmergencyActions()) {
+        try {
+          if (action.kind === 'sms') {
+            if (!backend.confirmPhoneSms) continue;
+            await backend.confirmPhoneSms(action.incidentId, action.recipients);
+          } else {
+            let ticket: IncidentTicket;
+            try {
+              ticket = await backend.cancelIncident(action.incidentId);
+            } catch {
+              ticket = await backend.getIncident(action.incidentId);
+            }
+            if (ticket.status === 'cancelled') {
+              setNotice('Annulation confirmée par le serveur.');
+            } else if (ticket.status === 'alert_sent' || (ticket.deadlineAt !== undefined && ticket.deadlineAt <= ticket.serverNow)) {
+              setNotice('Le serveur a reçu l’annulation après l’échéance. Vérifiez auprès de vos contacts.');
+            } else {
+              continue;
+            }
+          }
+          completeEmergencyAction(action);
+        } catch {
+          // On réessaie avec le même identifiant, y compris après un redémarrage.
+        }
+      }
+    } finally {
+      syncing.current = false;
     }
-  }, [state.phase, state.offline, remaining, update]);
+  }, []);
+
+  useEffect(() => {
+    if (!api.live) return;
+    void syncEmergencyActions();
+    const timer = setInterval(() => void syncEmergencyActions(), 5_000);
+    const appState = AppState.addEventListener('change', status => {
+      if (status === 'active') void syncEmergencyActions();
+    });
+    return () => { clearInterval(timer); appState.remove(); };
+  }, [api, syncEmergencyActions]);
 
   /** « Je vais bien ». */
   const cancel = useCallback(async () => {
-    const { incidentId, offline, busy } = current.current;
-    if (!incidentId || busy) return;
-    if (offline) {
-      setState(idle);
-      setNotice('Alerte annulée sur le téléphone.');
-      latest.current.api.cancelIncident(incidentId).catch(() => {});
-      return;
-    }
-    update({ busy: true });
-    try {
-      apply(await latest.current.api.cancelIncident(incidentId), Date.now());
-    } catch (error) {
+    const { incidentId, phase } = current.current;
+    if (!incidentId || phase !== 'severe') return;
+    const backend = server();
+    if (backend.live) {
       try {
-        apply(await latest.current.api.getIncident(incidentId), Date.now());
+        queueEmergencyAction({ kind: 'cancel', incidentId, at: Date.now() });
+        setNotice('Alerte arrêtée sur le téléphone. Annulation serveur en attente de confirmation.');
+        void syncEmergencyActions();
       } catch {
-        // Serveur injoignable : on garde l'annulation locale.
-        setState(idle);
-        setNotice('Alerte annulée sur le téléphone. Le serveur sera prévenu dès que possible.');
-        return;
+        setNotice('Alerte arrêtée sur le téléphone. Impossible de sauvegarder l’annulation serveur.');
+        void backend.cancelIncident(incidentId).then(() => setNotice('Annulation confirmée par le serveur.')).catch(() => {});
       }
-      update({ busy: false, error: message(error) });
+    } else {
+      setNotice('Alerte arrêtée sur le téléphone.');
+      void backend.cancelIncident(incidentId).catch(() => {});
     }
-  }, [apply, update]);
+    commit(idle);
+  }, [commit, server, syncEmergencyActions]);
 
   /** Accident mineur : déclaration après confirmation du conducteur (RG03). */
   const declareClaim = useCallback(async (towTruck: boolean) => {
@@ -280,28 +367,39 @@ export function useIncidentFlow({ api, observations, profile, dashcam, tripActiv
     update({ busy: true, error: undefined });
     try {
       if (current.current.offline) await report();
-      const ticket = await latest.current.api.submitClaim(incidentId, { towTruck });
+      const ticket = await server().submitClaim(incidentId, { towTruck });
       void upload(incidentId);
       apply(ticket, Date.now());
     } catch (error) {
       update({ busy: false, error: `Envoi impossible : ${message(error)}. Réessayez.` });
     }
-  }, [apply, report, update, upload]);
+  }, [apply, report, server, update, upload]);
 
   const dismiss = useCallback(async () => {
     const { incidentId } = current.current;
-    setState(idle);
+    const backend = server();
+    commit(idle);
     setNotice('Incident ignoré. Le clip reste sur le téléphone.');
-    if (incidentId) latest.current.api.dismissIncident(incidentId).catch(() => {});
-  }, []);
+    if (incidentId) backend.dismissIncident(incidentId).catch(() => {});
+  }, [commit, server]);
 
   /** Appel des secours : direct et sur haut-parleur si Android le permet, sinon clavier prérempli. */
-  const callEmergency = useCallback(() => {
-    const number = latest.current.profile.emergencyNumber;
-    if (number) call(number);
-  }, []);
+  const placeCall = useCallback((number: string, dialer: boolean) => {
+    const { incidentId, collision } = current.current;
+    if (collision?.simulated || current.current.autoCall.state === 'requesting') return;
+    if (incidentId) update({ callAttempted: true, autoCall: { state: 'requesting', number } }, incidentId);
+    void call(number, dialer).then(result => {
+      if (incidentId) update({ autoCall: { state: result, number } }, incidentId);
+      else if (result === 'failed') setNotice(`Appel au ${number} impossible.`);
+    });
+  }, [update]);
 
-  const closeAlert = useCallback(() => setState(idle), []);
+  const callEmergency = useCallback(() => {
+    const number = emergencyCallNumber(latest.current.profile);
+    if (number) placeCall(number, true);
+  }, [placeCall]);
+
+  const closeAlert = useCallback(() => commit(idle), [commit]);
 
   // Écran d'incident visible sans déverrouiller le téléphone, et écran rallumé.
   const incidentActive = state.phase !== 'idle';
@@ -310,77 +408,85 @@ export function useIncidentFlow({ api, observations, profile, dashcam, tripActiv
   }, [incidentActive]);
   useEffect(() => () => setIncidentScreen(false), []);
 
-  /** L'appel automatique n'a pas lieu : quelqu'un a réagi. */
-  const cancelAutoCall = useCallback((reason = 'Appel automatique annulé.') => {
-    if (current.current.autoCall.state === 'pending') update({ autoCall: { state: 'cancelled', reason } });
+  /** Une action explicite est nécessaire : un choc ou un déplacement peut arriver sans intervention. */
+  const cancelAutoCall = useCallback(() => {
+    if (current.current.autoCall.state === 'pending') update({ callAttempted: true, autoCall: { state: 'cancelled' } });
   }, [update]);
 
-  // À l'alerte : SMS depuis la carte SIM (sans internet), puis appel automatique si personne ne réagit.
-  const alertedIncident = state.phase === 'alert' ? state.incidentId : undefined;
-  useEffect(() => {
-    if (!alertedIncident) return;
-    const { profile: driver } = latest.current;
-    if (!driver.autoAlerts) return;
-    const target = autoCallTarget(driver);
-    if (target && canCall()) {
-      update({ autoCall: { state: 'pending', at: Date.now() + AUTO_CALL_DELAY_MS, name: target.name } });
-    }
-    const recipients = alertRecipients(driver);
-    if (!recipients.length) return;
-    if (!canSendSms()) {
-      update({ phoneSms: 'unavailable' });
+  const dispatchSms = useCallback(async (recipients: string[], retry = false) => {
+    const { incidentId, collision, phoneSms, phoneRecipients } = current.current;
+    if (!incidentId || collision?.simulated || phoneSms === 'sending' || !recipients.length) return;
+    if (!unsentRecipients(recipients, phoneRecipients, current.current.serverRecipients).length) return;
+    update({ phoneSms: 'sending', retryRecipients: [] }, incidentId);
+    if (retry && !canSendSms()) await requestEmergencyPermissions();
+    if (current.current.incidentId !== incidentId) return;
+    const pending = unsentRecipients(recipients, phoneRecipients, current.current.serverRecipients);
+    if (!pending.length) {
+      update({ phoneSms }, incidentId);
       return;
     }
-    update({ phoneSms: 'sending' });
-    const text = alertSmsText(driver, current.current.collision);
-    void Promise.allSettled(recipients.map(number => sendSms(number, text))).then(results => {
-      if (current.current.incidentId !== alertedIncident) return;
-      const sent = results.filter(result => result.status === 'fulfilled').length;
-      update({ phoneSms: sent === results.length ? 'sent' : sent ? 'partial' : 'failed' });
-    });
-  }, [alertedIncident, update]);
-
-  // Compte à rebours de l'appel automatique ; un mouvement du téléphone l'annule.
-  const autoCallPending = state.autoCall.state === 'pending';
-  useEffect(() => {
-    if (!autoCallPending) return;
-    const tick = setInterval(() => {
-      const pending = current.current.autoCall;
-      setNow(Date.now());
-      if (pending.state !== 'pending' || Date.now() < pending.at) return;
-      const target = autoCallTarget(latest.current.profile);
-      if (!target) return;
-      update({ autoCall: { state: 'done', name: pending.name } });
-      call(target.phone);
-    }, 250);
-    let reference: Acceleration | undefined;
-    let subscription: { remove(): void } | undefined;
-    try {
-      Accelerometer.setUpdateInterval(200);
-      subscription = Accelerometer.addListener(sample => {
-        if (!reference) {
-          reference = sample;
-          return;
-        }
-        if (phoneMoved(reference, sample)) cancelAutoCall('Téléphone bougé : appel automatique annulé.');
-      });
-    } catch {
-      // Sans accéléromètre : seul le bouton annule l'appel.
+    if (!canSendSms()) {
+      update({ phoneSms: 'unavailable', retryRecipients: pending }, incidentId);
+      return;
     }
-    return () => { clearInterval(tick); subscription?.remove(); };
-  }, [autoCallPending, cancelAutoCall, update]);
+    update({ smsAttempted: true }, incidentId);
+    const result = await sendToContacts(pending, alertSmsText(latest.current.profile, collision), sendSms);
+    const accepted = [...new Set([...phoneRecipients, ...result.sent])];
+    update({
+      phoneSms: accepted.length && result.status !== 'sent' ? 'partial' : result.status,
+      phoneRecipients: accepted, retryRecipients: result.failed,
+    }, incidentId);
+    if (result.sent.length && latest.current.api.live) {
+      try {
+        queueEmergencyAction({ kind: 'sms', incidentId, recipients: result.sent, at: Date.now() });
+        void syncEmergencyActions();
+      } catch {
+        void latest.current.api.confirmPhoneSms?.(incidentId, result.sent).catch(() => {});
+      }
+    }
+  }, [syncEmergencyActions, update]);
 
-  // L'incident est terminé : plus rien à proposer au prochain démarrage (F15).
-  const previousPhase = useRef<FlowPhase>('idle');
   useEffect(() => {
-    if (previousPhase.current !== 'idle' && state.phase === 'idle') void clearPendingIncident().catch(() => {});
-    previousPhase.current = state.phase;
-  }, [state.phase]);
+    const active = current.current;
+    const driver = latest.current.profile;
+    if (active.phase !== 'alert' || active.collision?.simulated || !driver.autoAlerts) return;
+    if (active.autoCall.state === 'pending' && now >= active.autoCall.at) {
+      placeCall(active.autoCall.number, AppState.currentState === 'active');
+    }
+    if (active.smsAttempted || active.phoneSms !== 'off') return;
+    if (waitForServerSms(active.serverSms, active.offline, active.deadlineAt ?? now, now)) return;
+    const pending = unsentRecipients(alertRecipients(driver), active.serverRecipients);
+    if (pending.length) void dispatchSms(pending);
+  }, [state, now, dispatchSms, placeCall]);
 
   /** F15 : au démarrage, un incident enregistré avant une extinction est proposé au conducteur. */
   const checkRecovery = useCallback(async () => {
     const pending = await loadPendingIncident().catch(() => null);
-    if (!pending) return;
+    if (!pending || pending.collision?.simulated || current.current.phase !== 'idle') return;
+    if (pendingEmergencyActions().some(action => action.kind === 'cancel' && action.incidentId === pending.incidentId)) {
+      void clearPendingIncident().catch(() => {});
+      return;
+    }
+    if (pending.collision && pending.severity === 'severe' && Date.now() - pending.detectedAt <= RESUME_ALERT_MS) {
+      const number = emergencyCallNumber(latest.current.profile);
+      const recipients = alertRecipients(latest.current.profile);
+      const accepted = pending.phoneRecipients ?? [];
+      const confirmed = recipients.length - unsentRecipients(recipients, accepted).length;
+      const deadlineAt = pending.deadlineAt ?? pending.detectedAt + LOCAL_COUNTDOWN_MS;
+      commit({
+        ...idle, phase: 'severe', incidentId: pending.incidentId, tripId: pending.tripId, deadlineAt, offline: !latest.current.api.live,
+        collision: pending.collision,
+        phoneSms: confirmed ? (confirmed === recipients.length ? 'sent' : 'partial') : pending.smsAttempted ? 'unknown' : 'off',
+        smsAttempted: pending.smsAttempted, phoneRecipients: accepted, retryRecipients: pending.retryRecipients ?? [],
+        serverSms: latest.current.api.live ? 'pending' : undefined,
+        callAttempted: pending.callAttempted,
+        autoCall: pending.callAt && !pending.callAttempted && number
+          ? { state: 'pending', at: pending.callAt, number } : idle.autoCall,
+      });
+      setNow(Date.now());
+      void report();
+      return;
+    }
     setRecovery({ ...pending, busy: false });
     try {
       const ticket = await latest.current.api.getIncident(pending.incidentId);
@@ -388,7 +494,7 @@ export function useIncidentFlow({ api, observations, profile, dashcam, tripActiv
     } catch {
       // Serveur fictif ou hors connexion : la question reste posée, sans état serveur.
     }
-  }, []);
+  }, [commit, report]);
 
   const finishRecovery = useCallback((note: string) => {
     void clearPendingIncident().catch(() => {});
@@ -400,18 +506,18 @@ export function useIncidentFlow({ api, observations, profile, dashcam, tripActiv
   const recoveryOk = useCallback(async () => {
     const pending = recovery;
     if (!pending) return;
-    if (pending.status === 'countdown') {
+    if (pending.status === 'countdown' || (pending.severity === 'severe' && !pending.status)) {
       setRecovery({ ...pending, busy: true, error: undefined });
       try {
         await latest.current.api.cancelIncident(pending.incidentId);
         finishRecovery('Alerte annulée. Bonne route.');
       } catch (error) {
-        setRecovery({ ...pending, busy: false, status: 'alert_sent', error: message(error) });
+        setRecovery({ ...pending, busy: false, error: message(error) });
       }
       return;
     }
     finishRecovery(pending.status === 'alert_sent'
-      ? 'Vos contacts ont été prévenus avant l’arrêt du téléphone : pensez à les rassurer.'
+      ? 'Une alerte est enregistrée. Vérifiez auprès de vos contacts s’ils ont reçu le SMS.'
       : 'Content que vous alliez bien.');
   }, [recovery, finishRecovery]);
 
@@ -431,7 +537,7 @@ export function useIncidentFlow({ api, observations, profile, dashcam, tripActiv
 
   return {
     state, remaining, now, notice, setNotice, cancel, declareClaim, dismiss, callEmergency, closeAlert,
-    cancelAutoCall: () => cancelAutoCall(),
+    cancelAutoCall, retryPhoneSms: () => void dispatchSms(current.current.retryRecipients, true),
     recovery, checkRecovery, recoveryOk, recoveryClaim,
     dismissRecovery: () => finishRecovery(''),
     /** Relance les envois en attente (au démarrage d'un trajet, par exemple). */

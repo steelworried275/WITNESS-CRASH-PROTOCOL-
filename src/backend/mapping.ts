@@ -29,7 +29,8 @@ export function reportArgs(incidentId: string, tripId: string, collision: Collis
   };
 }
 
-const statuses = new Set(['countdown', 'cancelled', 'alert_sent', 'awaiting_driver', 'claim_sent', 'dismissed']);
+const statuses = new Set(['countdown', 'cancelled', 'alert_sent', 'alert_failed', 'awaiting_driver', 'claim_sent', 'dismissed']);
+const smsStatuses = new Set(['pending', 'sending', 'accepted', 'partial', 'failed']);
 
 /** Valide la réponse JSON du serveur et la convertit en ticket du contrat. */
 export function toTicket(raw: unknown): IncidentTicket {
@@ -45,6 +46,10 @@ export function toTicket(raw: unknown): IncidentTicket {
     deadlineAt: typeof value.deadlineAt === 'number' ? value.deadlineAt : undefined,
     serverNow: value.serverNow,
     alertSentAt: typeof value.alertSentAt === 'number' ? value.alertSentAt : undefined,
+    ...(smsStatuses.has(String(value.smsStatus)) && { smsStatus: value.smsStatus as IncidentTicket['smsStatus'] }),
+    ...(Array.isArray(value.smsRecipients) && {
+      smsRecipients: value.smsRecipients.filter((number): number is string => typeof number === 'string'),
+    }),
   };
 }
 

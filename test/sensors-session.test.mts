@@ -210,3 +210,17 @@ test('GPS errors discard an unconfirmed shock instead of turning an outage into 
   assert.equal(f.warnings.length, 1);
   stop();
 });
+
+test('an explicit GPS error preserves the severe fallback for a violent crash at road speed', async () => {
+  const f = fixture();
+  const stop = startSensorSession(f.source);
+  await flush();
+  f.speed({ at: 0, speedKmh: 50 });
+  for (const at of [100, 120, 140, 160, 180]) f.motion({ at, linearG: 7 });
+  f.motion({ at: 200, linearG: 0 });
+  f.gpsError();
+  f.motion({ at: 3_100, linearG: 0 });
+  assert.equal(f.collisions.length, 1);
+  assert.equal(f.collisions[0].severity, 'severe');
+  stop();
+});

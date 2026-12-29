@@ -17,6 +17,7 @@ import ProfileScreen from './screens/ProfileScreen';
 import TripScreen from './screens/TripScreen';
 import { startSensors } from '../sensors';
 import { useIncidentFlow } from './useIncidentFlow';
+import { requestEmergencyPermissions } from './emergencyNative';
 import { Button, colors, styles } from './ui';
 
 type Route = 'trip' | 'profile' | 'camera-tools';
@@ -49,6 +50,7 @@ export default function AppShell({ api: providedApi }: { api?: IncidentApi }) {
   const [tripId, setTripId] = useState<string>();
   const dashcam = useRef<Dashcam>(null);
   const lastSpeed = useRef<SpeedSample | undefined>(undefined);
+  const lastPosition = useRef<SpeedSample | undefined>(undefined);
 
   useEffect(() => {
     void loadProfile().then(({ profile: stored, saved }) => {
@@ -60,7 +62,7 @@ export default function AppShell({ api: providedApi }: { api?: IncidentApi }) {
     });
   }, [api]);
 
-  const flow = useIncidentFlow({ api, observations, profile, dashcam, tripActive, tripId });
+  const flow = useIncidentFlow({ api, demoApi: mock, observations, profile, dashcam, tripActive, tripId });
 
   // F15 : une fois le profil chargé, proposer l'incident laissé en suspens par une extinction.
   useEffect(() => {
@@ -83,7 +85,10 @@ export default function AppShell({ api: providedApi }: { api?: IncidentApi }) {
   }, [tripActive, api]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Dernière vitesse et position connues, pour les battements.
-  useEffect(() => detection.speed.on(sample => { lastSpeed.current = sample; }), []);
+  useEffect(() => detection.speed.on(sample => {
+    lastSpeed.current = sample;
+    if (sample.location) lastPosition.current = sample;
+  }), []);
 
   // F10 : battement toutes les 30 s (position, vitesse, batterie) tant que le trajet dure.
   useEffect(() => {
@@ -124,6 +129,7 @@ export default function AppShell({ api: providedApi }: { api?: IncidentApi }) {
     setProfile(next);
     setFirstLaunch(false);
     setRoute('trip');
+    void requestEmergencyPermissions();
   }
 
   function openCameraTools() {
@@ -170,6 +176,10 @@ export default function AppShell({ api: providedApi }: { api?: IncidentApi }) {
           onProfile={() => setRoute('profile')}
           demo={{ scenario, setScenario, offline, setOffline }}
           liveServer={api.live === true}
+          sosLocation={() => {
+            const sample = lastPosition.current;
+            return sample && Date.now() - sample.at < 60_000 ? sample.location : undefined;
+          }}
           onLowBatteryHeartbeat={() => {
             const id = tripRef.current;
             if (!id || !api.sendHeartbeat) return;
@@ -195,6 +205,7 @@ export default function AppShell({ api: providedApi }: { api?: IncidentApi }) {
           callEmergency: flow.callEmergency,
           closeAlert: flow.closeAlert,
           cancelAutoCall: flow.cancelAutoCall,
+          retryPhoneSms: flow.retryPhoneSms,
         }}
       />
       <RecoveryPrompt

@@ -58,8 +58,7 @@ export type DriverProfile = {
   /** Démarrage et arrêt automatiques des trajets selon la vitesse. */
   autoTrip: boolean;
   /**
-   * Après une alerte : SMS aux contacts depuis la carte SIM du téléphone, puis appel automatique
-   * du premier contact sur haut-parleur s'il n'y a toujours aucune réaction.
+   * Après un accident grave : SMS depuis la SIM et appel du numéro configuré si nécessaire.
    */
   autoAlerts: boolean;
 };
@@ -70,6 +69,7 @@ export type IncidentStatus =
   | 'countdown'        // accident grave : compte à rebours en cours côté serveur
   | 'cancelled'        // le conducteur a appuyé sur « Je vais bien »
   | 'alert_sent'       // l'alerte est partie (par le serveur)
+  | 'alert_failed'     // aucun SMS pris en charge par le relais serveur
   | 'awaiting_driver'  // accident mineur : en attente de la décision du conducteur
   | 'claim_sent'       // déclaration de sinistre envoyée
   | 'dismissed';       // accident mineur ignoré par le conducteur
@@ -85,6 +85,9 @@ export type IncidentTicket = {
   /** Heure du serveur au moment de la réponse, pour corriger le décalage d'horloge. */
   serverNow: number;
   alertSentAt?: number;
+  /** Le prestataire a accepté l'envoi, ou le téléphone a confirmé la transmission au réseau. */
+  smsStatus?: 'pending' | 'sending' | 'accepted' | 'partial' | 'failed';
+  smsRecipients?: string[];
 };
 
 /** Observations facultatives de l'IA sur l'habitacle. */

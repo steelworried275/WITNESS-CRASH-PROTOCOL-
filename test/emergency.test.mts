@@ -1,22 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { alertRecipients, alertSmsText, autoCallTarget, phoneMoved } from '../src/interface/logic/emergency.ts';
+import { alertRecipients, alertSmsText, beginSos, emergencyCallNumber, sendToContacts, unsentRecipients, waitForServerSms } from '../src/interface/logic/emergency.ts';
 import { emptyProfile } from '../src/interface/logic/profile.ts';
 
 const profile = {
   ...emptyProfile,
   fullName: 'Yassine Bensmida',
   plate: '12345-A-6',
+  emergencyNumber: '07 00 00 00 09',
   contacts: [
     { name: 'Fati', phone: '06 00 00 00 01' },
     { name: '', phone: '' },
-    { name: 'Fati bis', phone: '0600000001' },
+    { name: 'Fati bis', phone: '00212 600 000 001' },
     { name: 'Houssam', phone: '+212 600 000 002' },
   ],
 };
 
 test('SMS go to each filled-in contact once, numbers cleaned up', () => {
-  assert.deepEqual(alertRecipients(profile), ['0600000001', '+212600000002']);
+  assert.deepEqual(alertRecipients(profile), ['+212600000001', '+212600000002']);
   assert.deepEqual(alertRecipients(emptyProfile), []);
 });
 
@@ -37,13 +38,41 @@ test('without GPS the SMS says so instead of inventing a position', () => {
   assert.doesNotMatch(text, /maps\.google/);
 });
 
-test('the automatic call goes to the first contact with a number', () => {
-  assert.deepEqual(autoCallTarget(profile), { name: 'Fati', phone: '0600000001' });
-  assert.equal(autoCallTarget(emptyProfile), undefined);
+test('the call uses the configured number, independently of the SMS contacts', () => {
+  assert.equal(emergencyCallNumber(profile), '0700000009');
+  assert.equal(emergencyCallNumber(emptyProfile), undefined);
 });
 
-test('picking up the phone cancels the call; a phone lying still does not', () => {
-  const still = { x: 0, y: 0, z: 1 };
-  assert.equal(phoneMoved(still, { x: 0.05, y: -0.04, z: 1.03 }), false);
-  assert.equal(phoneMoved(still, { x: 0.4, y: 0.2, z: 0.8 }), true);
+test('SOS dispatches the phone call without waiting for SMS or a trip, including when auto alerts are off', async () => {
+  const called: string[] = [];
+  let finish!: () => void;
+  const attempt = beginSos({ ...profile, autoAlerts: false }, undefined, {
+    send: async (recipients, text) => {
+      assert.deepEqual(recipients, ['+212600000001', '+212600000002']);
+      assert.match(text, /demande d’aide urgente/);
+      await new Promise<void>(resolve => { finish = resolve; });
+      return { status: 'failed', failed: recipients, sent: [] };
+    },
+    call: async number => { called.push(number); return 'requested'; },
+  });
+  assert.deepEqual(called, ['0700000009']);
+  assert.equal(await attempt.voice, 'requested');
+  finish();
+  assert.equal((await attempt.sms).status, 'failed');
+});
+
+test('a reachable but stalled server has a bounded wait, and an offline or failed server has none', () => {
+  assert.equal(waitForServerSms('pending', false, 30_000, 39_999), true);
+  assert.equal(waitForServerSms('sending', false, 30_000, 40_000), false);
+  assert.equal(waitForServerSms('pending', true, 30_000, 30_000), false);
+  assert.equal(waitForServerSms('failed', false, 30_000, 30_000), false);
+});
+
+test('confirmed recipients are skipped and only definite SMS failures are offered a retry', async () => {
+  assert.deepEqual(unsentRecipients(alertRecipients(profile), ['0600000001']), ['+212600000002']);
+  const result = await sendToContacts(['one', 'two', 'three'], 'SOS', async number => {
+    if (number === 'two') throw new Error('Radio refused the message');
+    return number === 'one' ? 'sent' : 'unknown';
+  });
+  assert.deepEqual(result, { status: 'partial', sent: ['one'], failed: ['two'] });
 });

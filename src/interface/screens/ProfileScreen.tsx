@@ -83,7 +83,7 @@ export default function ProfileScreen({ initial, firstLaunch, onSave, onBack, on
         <Card>
           <Text style={styles.heading}>Numéro à appeler après une alerte</Text>
           <Field
-            label="Numéro des secours"
+            label="Numéro à appeler"
             value={profile.emergencyNumber}
             onChangeText={set('emergencyNumber')}
             keyboardType="phone-pad"
@@ -110,7 +110,7 @@ export default function ProfileScreen({ initial, firstLaunch, onSave, onBack, on
           />
           <Toggle
             label="SMS et appel automatiques depuis ce téléphone"
-            hint="Après une alerte, le téléphone envoie un SMS à vos contacts, même sans internet. Sans réaction 30 secondes plus tard, il appelle votre premier contact sur haut-parleur."
+            hint="Après un accident grave, le téléphone peut envoyer le SMS par la SIM et appeler le numéro configuré. Le bouton SOS reste disponible à tout moment."
             value={profile.autoAlerts}
             onChange={set('autoAlerts')}
           />

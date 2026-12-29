@@ -26,6 +26,10 @@ export function isPhone(value: string) {
   return phonePattern.test(normalizePhone(value));
 }
 
+export function isContactPhone(value: string) {
+  return /^(?:\+?[0-9]{7,15}|00[1-9][0-9]{7,14})$/.test(normalizePhone(value));
+}
+
 /** Contacts remplis, avec numéros normalisés ; les lignes vides sont ignorées. */
 export function cleanProfile(profile: DriverProfile): DriverProfile {
   return {
@@ -52,7 +56,7 @@ export function validateProfile(profile: DriverProfile): string[] {
   if (!contacts.length) errors.push('Ajoutez au moins un contact d’urgence.');
   contacts.forEach((contact, index) => {
     if (!contact.name.trim()) errors.push(`Contact ${index + 1} : indiquez un nom.`);
-    if (!isPhone(contact.phone)) errors.push(`Contact ${index + 1} : numéro invalide.`);
+    if (!isContactPhone(contact.phone)) errors.push(`Contact ${index + 1} : numéro invalide.`);
   });
   if (!isPhone(profile.emergencyNumber)) errors.push('Indiquez le numéro à appeler après une alerte.');
   return errors;

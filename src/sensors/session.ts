@@ -66,8 +66,8 @@ export function startSensorSession(source: SensorSource): () => void {
         if (event) source.emitCollision(event);
       }, () => {
         if (!live()) return;
-        detector.reset();
-        source.warn('GPS indisponible : détection suspendue jusqu’aux prochaines mesures fiables.');
+        detector.invalidateSpeed();
+        source.warn('GPS indisponible. En cas d’urgence, utilisez le bouton SOS.');
       });
       if (!live()) { subscription.remove(); return; }
       gps = subscription;

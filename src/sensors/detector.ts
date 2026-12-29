@@ -54,6 +54,7 @@ type Candidate = {
   complete: boolean;
   before: SpeedSample;
   after?: SpeedSample;
+  speedLost?: boolean;
 };
 
 /** État local uniquement : ni horloge, ni capteur, ni import React Native. */
@@ -157,7 +158,7 @@ export function createCollisionDetector() {
       lastSpeedAt = sample.at;
       speeds = speeds.filter(speed => sample.at - speed.at <= MAX_SPEED_AGE_MS);
       speeds.push(sample);
-      if (candidate && sample.at > candidate.at && sample.at <= candidate.at + CONFIRMATION_WINDOW_MS) {
+      if (candidate && !candidate.speedLost && sample.at > candidate.at && sample.at <= candidate.at + CONFIRMATION_WINDOW_MS) {
         if (!candidate.after || sample.speedKmh < candidate.after.speedKmh) candidate.after = sample;
       }
       return confirm(sample.at);
@@ -169,6 +170,12 @@ export function createCollisionDetector() {
       sounds = sounds.filter(sound => sample.at - sound.at <= CONFIRMATION_WINDOW_MS + SOUND_BEFORE_MS);
       sounds.push(sample);
       return null;
+    },
+
+    /** Perd la vitesse pour les chocs suivants. Un choc déjà mesuré peut encore aboutir. */
+    invalidateSpeed() {
+      speeds = [];
+      if (candidate) candidate.speedLost = true;
     },
 
     /** Une interruption invalide les preuves en cours, mais conserve le délai anti-doublon. */

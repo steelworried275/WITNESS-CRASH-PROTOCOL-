@@ -119,11 +119,11 @@ L’application s’ouvre sur le profil conducteur au premier lancement, puis su
 | Trajet | Démarrer / terminer un trajet, aperçu caméra, vitesse, mode démonstration |
 | Compte à rebours (accident grave) | Alarme et vibrations, secondes restantes selon le serveur, bouton « Je vais bien », état de la caméra avant, observations de l’IA si disponibles |
 | Accident mineur | Proposition de déclaration, option dépanneuse ; rien n’est envoyé sans confirmation |
-| Alerte | Confirmation de l’envoi, bouton d’appel du numéro configuré |
+| SOS et alerte | Bouton SOS hors trajet, statut des SMS et appel du numéro configuré |
 
 Règles appliquées par l’interface :
 
-- **Le serveur fait foi pour le compte à rebours.** L’écran affiche l’échéance renvoyée par le serveur, corrigée du décalage d’horloge. Sans réponse du serveur, le téléphone compte 30 secondes lui-même puis propose d’appeler les secours.
+- **Le compte à rebours continue sur le téléphone.** L’échéance locale est de 30 secondes. Une échéance plus proche renvoyée par le serveur peut la raccourcir. Si le relais serveur tarde, la SIM prend le relais pour les destinataires sans envoi confirmé.
 - **L’IA peut seulement accélérer l’alerte (RG01).** Une observation « occupant sans réaction » raccourcit l’échéance ; elle ne l’annule jamais. Sans accord des occupants, la caméra avant et l’IA ne sont pas utilisées.
 - **Une déclaration de sinistre mineur attend la confirmation du conducteur (RG03).** Les clips de l’incident ne sont mis en file d’envoi qu’après cette confirmation.
 - **Les détections ne sont prises en compte que pendant un trajet**, un incident à la fois.
@@ -149,7 +149,8 @@ Toute modification de `src/shared` doit être validée par les membres concerné
 - **Niveau sonore (F04, RG09)** : le micro mesure seulement le volume pendant un trajet ; aucun son n’est conservé ni envoyé. Un bruit fort confirme un choc moyen comme grave, il n’invente jamais d’accident.
 - **Reprise après extinction (F15)** : au redémarrage, l’application retrouve l’incident en cours et demande « Vous allez bien ? ».
 - **Batterie faible (F16)** : sous 20 %, la vidéo s’arrête et la détection continue.
-- **Alerte depuis le téléphone, même sans internet** : à l’alerte, le téléphone envoie lui-même un SMS aux contacts depuis sa carte SIM, avec un lien vers la position. Sans réaction 30 secondes plus tard (ni bouton, ni mouvement du téléphone), il appelle le premier contact sur haut-parleur. Option « SMS et appel automatiques » du profil ; module natif `modules/witness-emergency`. Android interdit aux applications d’appeler seules un numéro d’urgence : le bouton « Appeler les secours » ouvre alors le clavier prérempli.
+- **SOS Android, avec ou sans trajet** — Renseignez les contacts d’urgence et le numéro d’appel dans le profil. Le bouton SOS transmet un SMS aux contacts par la SIM et demande immédiatement l’appel du numéro configuré. Il fonctionne sans Internet avec une SIM, du réseau mobile et les autorisations Android. La position est ajoutée si elle est disponible. Pour un numéro officiel des secours ou si l’appel direct est indisponible, Android ouvre le clavier prérempli pour confirmation.
+- **Alerte automatique après un accident** — Quand l’option du profil est active, la SIM peut relayer un SMS si le serveur n’a pas confirmé l’envoi. L’appel au numéro configuré est demandé après 30 secondes supplémentaires. Le bouton d’annulation permet d’arrêter l’appel. La détection automatique requiert que Witness reste au premier plan pendant le trajet. Le mode démonstration utilise des alertes fictives.
 - **Écran d’incident visible sans déverrouiller** : pendant un incident, l’écran se rallume et s’affiche par-dessus l’écran de verrouillage, avec un grand bouton d’appel dès le compte à rebours.
 
 ## Reprise des envois

@@ -18,26 +18,27 @@ Deno.serve(async (req) => {
     return new Response(JSON.stringify({ error: "Forbidden" }), { status: 401 });
   }
 
-  // Severe incidents whose deadline has passed, marked "alerte_envoyee" atomically (003).
-  const { data: due, error } = await supabase.rpc("claim_due_alerts");
+  const { data: due, error } = await supabase.rpc("due_alert_sms");
 
   if (error) {
     return new Response(JSON.stringify({ error: error.message }), { status: 500 });
   }
 
-  const triggered: string[] = [];
-
-  for (const inc of due ?? []) {
-    await fetch(`${supabaseUrl}/functions/v1/send-alert`, {
+  const results = await Promise.allSettled((due ?? []).map(async (inc) => {
+    const response = await fetch(`${supabaseUrl}/functions/v1/send-alert`, {
       method: "POST",
       headers: {
         "x-witness-cron": cronSecret,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ incident_id: inc.incident_id, envoyee_par: "serveur" }),
+      body: JSON.stringify({ incident_id: inc.incident_id }),
+      signal: AbortSignal.timeout(8_000),
     });
-    triggered.push(inc.incident_id);
-  }
+    if (!response.ok) throw new Error(`Dispatch HTTP ${response.status}`);
+    return { id: inc.incident_id, ...await response.json() };
+  }));
 
-  return new Response(JSON.stringify({ checked: due?.length ?? 0, triggered }), { status: 200 });
+  const unavailable = results.filter(result => result.status === 'rejected').length;
+  const dispatches = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+  return Response.json({ dispatches, unavailable }, { status: unavailable ? 502 : 200 });
 });

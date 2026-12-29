@@ -67,7 +67,8 @@ export default function RecoveryPrompt({ recovery, profile, onOk, onClaim, onCal
 
 function statusText(status: Recovery['status']) {
   switch (status) {
-    case 'alert_sent': return 'Vos contacts d’urgence ont été prévenus par SMS pendant que le téléphone était éteint.';
+    case 'alert_sent': return 'Une alerte est enregistrée. Vérifiez auprès de vos contacts s’ils ont reçu le SMS.';
+    case 'alert_failed': return 'Le relais serveur n’a pas confirmé l’envoi du SMS. Vérifiez auprès de vos contacts.';
     case 'countdown': return 'L’alerte n’est pas encore partie : appuyez sur « Je vais bien » pour l’annuler.';
     case 'cancelled': return 'L’alerte avait été annulée.';
     case 'claim_sent': return 'La déclaration de sinistre a déjà été envoyée.';

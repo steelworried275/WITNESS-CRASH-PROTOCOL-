@@ -104,6 +104,10 @@ export class SupabaseIncidentApi implements IncidentApi {
     return this.ticket('cancel_incident', { p_id: incidentId });
   }
 
+  async confirmPhoneSms(incidentId: string, recipients: string[]) {
+    await this.call('confirm_phone_sms', { p_id: incidentId, p_recipients: recipients });
+  }
+
   escalateIncident(incidentId: string, observation: Observation) {
     return this.ticket('escalate_incident', { p_id: incidentId, p_observation: observation });
   }
