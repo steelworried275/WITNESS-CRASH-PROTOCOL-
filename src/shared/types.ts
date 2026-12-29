@@ -57,6 +57,11 @@ export type DriverProfile = {
   cabinConsent: boolean;
   /** Démarrage et arrêt automatiques des trajets selon la vitesse. */
   autoTrip: boolean;
+  /**
+   * Après une alerte : SMS aux contacts depuis la carte SIM du téléphone, puis appel automatique
+   * du premier contact sur haut-parleur s'il n'y a toujours aucune réaction.
+   */
+  autoAlerts: boolean;
 };
 
 export type Priority = 'normal' | 'high';

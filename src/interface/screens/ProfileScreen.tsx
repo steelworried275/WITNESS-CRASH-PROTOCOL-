@@ -108,6 +108,12 @@ export default function ProfileScreen({ initial, firstLaunch, onSave, onBack, on
             value={profile.autoTrip}
             onChange={set('autoTrip')}
           />
+          <Toggle
+            label="SMS et appel automatiques depuis ce téléphone"
+            hint="Après une alerte, le téléphone envoie un SMS à vos contacts, même sans internet. Sans réaction 30 secondes plus tard, il appelle votre premier contact sur haut-parleur."
+            value={profile.autoAlerts}
+            onChange={set('autoAlerts')}
+          />
         </Card>
 
         {!!errors.length && (

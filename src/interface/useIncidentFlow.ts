@@ -1,15 +1,22 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { Linking } from 'react-native';
+import { Accelerometer } from 'expo-sensors';
 import { listClips, newIncidentId, queueClip, runUploadQueue, type Dashcam } from '../video';
 import { detection } from '../shared/detection';
 import type { IncidentApi } from '../shared/incidentApi';
 import type { ObservationProvider } from '../shared/observations';
 import type { CollisionEvent, DriverProfile, IncidentTicket, Observation, Priority } from '../shared/types';
 import { clockOffset, LOCAL_COUNTDOWN_MS, remainingMs, shortenOnly } from './logic/countdown';
+import { alertRecipients, alertSmsText, AUTO_CALL_DELAY_MS, autoCallTarget, phoneMoved, type Acceleration } from './logic/emergency';
+import { call, canCall, canSendSms, sendSms, setIncidentScreen } from './emergencyNative';
 import { clearPendingIncident, loadPendingIncident, savePendingIncident, type PendingIncident } from './pendingIncident';
 
 export type FlowPhase = 'idle' | 'severe' | 'minor' | 'alert';
 export type CabinState = 'waiting' | 'recording' | 'saved' | 'failed' | 'no-consent';
+/** SMS envoyés par le téléphone lui-même, après l'alerte. */
+export type PhoneSms = 'off' | 'sending' | 'sent' | 'partial' | 'failed' | 'unavailable';
+/** Appel automatique du premier contact si personne ne réagit après l'alerte. */
+export type AutoCall = { state: 'off' } | { state: 'pending'; at: number; name: string } |
+  { state: 'cancelled'; reason: string } | { state: 'done'; name: string };
 
 export type FlowState = {
   phase: FlowPhase;
@@ -25,11 +32,16 @@ export type FlowState = {
   cabin: CabinState;
   /** L'alerte est partie par le serveur (faux = hors connexion, appel manuel nécessaire). */
   alertSentByServer?: boolean;
+  phoneSms: PhoneSms;
+  autoCall: AutoCall;
   busy: boolean;
   error?: string;
 };
 
-const idle: FlowState = { phase: 'idle', offset: 0, offline: false, priority: 'normal', cabin: 'waiting', busy: false };
+const idle: FlowState = {
+  phase: 'idle', offset: 0, offline: false, priority: 'normal', cabin: 'waiting', busy: false,
+  phoneSms: 'off', autoCall: { state: 'off' },
+};
 const OFFLINE_ESCALATED_MS = 10_000;
 
 function message(error: unknown) {
@@ -283,12 +295,80 @@ export function useIncidentFlow({ api, observations, profile, dashcam, tripActiv
     if (incidentId) latest.current.api.dismissIncident(incidentId).catch(() => {});
   }, []);
 
+  /** Appel des secours : direct et sur haut-parleur si Android le permet, sinon clavier prérempli. */
   const callEmergency = useCallback(() => {
     const number = latest.current.profile.emergencyNumber;
-    if (number) void Linking.openURL(`tel:${number}`);
+    if (number) call(number);
   }, []);
 
   const closeAlert = useCallback(() => setState(idle), []);
+
+  // Écran d'incident visible sans déverrouiller le téléphone, et écran rallumé.
+  const incidentActive = state.phase !== 'idle';
+  useEffect(() => {
+    setIncidentScreen(incidentActive);
+  }, [incidentActive]);
+  useEffect(() => () => setIncidentScreen(false), []);
+
+  /** L'appel automatique n'a pas lieu : quelqu'un a réagi. */
+  const cancelAutoCall = useCallback((reason = 'Appel automatique annulé.') => {
+    if (current.current.autoCall.state === 'pending') update({ autoCall: { state: 'cancelled', reason } });
+  }, [update]);
+
+  // À l'alerte : SMS depuis la carte SIM (sans internet), puis appel automatique si personne ne réagit.
+  const alertedIncident = state.phase === 'alert' ? state.incidentId : undefined;
+  useEffect(() => {
+    if (!alertedIncident) return;
+    const { profile: driver } = latest.current;
+    if (!driver.autoAlerts) return;
+    const target = autoCallTarget(driver);
+    if (target && canCall()) {
+      update({ autoCall: { state: 'pending', at: Date.now() + AUTO_CALL_DELAY_MS, name: target.name } });
+    }
+    const recipients = alertRecipients(driver);
+    if (!recipients.length) return;
+    if (!canSendSms()) {
+      update({ phoneSms: 'unavailable' });
+      return;
+    }
+    update({ phoneSms: 'sending' });
+    const text = alertSmsText(driver, current.current.collision);
+    void Promise.allSettled(recipients.map(number => sendSms(number, text))).then(results => {
+      if (current.current.incidentId !== alertedIncident) return;
+      const sent = results.filter(result => result.status === 'fulfilled').length;
+      update({ phoneSms: sent === results.length ? 'sent' : sent ? 'partial' : 'failed' });
+    });
+  }, [alertedIncident, update]);
+
+  // Compte à rebours de l'appel automatique ; un mouvement du téléphone l'annule.
+  const autoCallPending = state.autoCall.state === 'pending';
+  useEffect(() => {
+    if (!autoCallPending) return;
+    const tick = setInterval(() => {
+      const pending = current.current.autoCall;
+      setNow(Date.now());
+      if (pending.state !== 'pending' || Date.now() < pending.at) return;
+      const target = autoCallTarget(latest.current.profile);
+      if (!target) return;
+      update({ autoCall: { state: 'done', name: pending.name } });
+      call(target.phone);
+    }, 250);
+    let reference: Acceleration | undefined;
+    let subscription: { remove(): void } | undefined;
+    try {
+      Accelerometer.setUpdateInterval(200);
+      subscription = Accelerometer.addListener(sample => {
+        if (!reference) {
+          reference = sample;
+          return;
+        }
+        if (phoneMoved(reference, sample)) cancelAutoCall('Téléphone bougé : appel automatique annulé.');
+      });
+    } catch {
+      // Sans accéléromètre : seul le bouton annule l'appel.
+    }
+    return () => { clearInterval(tick); subscription?.remove(); };
+  }, [autoCallPending, cancelAutoCall, update]);
 
   // L'incident est terminé : plus rien à proposer au prochain démarrage (F15).
   const previousPhase = useRef<FlowPhase>('idle');
@@ -350,7 +430,8 @@ export function useIncidentFlow({ api, observations, profile, dashcam, tripActiv
   }, [recovery, finishRecovery, upload]);
 
   return {
-    state, remaining, notice, setNotice, cancel, declareClaim, dismiss, callEmergency, closeAlert,
+    state, remaining, now, notice, setNotice, cancel, declareClaim, dismiss, callEmergency, closeAlert,
+    cancelAutoCall: () => cancelAutoCall(),
     recovery, checkRecovery, recoveryOk, recoveryClaim,
     dismissRecovery: () => finishRecovery(''),
     /** Relance les envois en attente (au démarrage d'un trajet, par exemple). */

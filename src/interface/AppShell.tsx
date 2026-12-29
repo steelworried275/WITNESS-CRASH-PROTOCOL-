@@ -186,6 +186,7 @@ export default function AppShell({ api: providedApi }: { api?: IncidentApi }) {
       <IncidentOverlay
         state={flow.state}
         remaining={flow.remaining}
+        now={flow.now}
         profile={profile}
         actions={{
           cancel: () => void flow.cancel(),
@@ -193,6 +194,7 @@ export default function AppShell({ api: providedApi }: { api?: IncidentApi }) {
           dismiss: () => void flow.dismiss(),
           callEmergency: flow.callEmergency,
           closeAlert: flow.closeAlert,
+          cancelAutoCall: flow.cancelAutoCall,
         }}
       />
       <RecoveryPrompt

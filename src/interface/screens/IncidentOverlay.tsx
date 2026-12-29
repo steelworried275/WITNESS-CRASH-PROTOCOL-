@@ -13,12 +13,14 @@ type Actions = {
   dismiss: () => void;
   callEmergency: () => void;
   closeAlert: () => void;
+  cancelAutoCall: () => void;
 };
 
 /** Écrans d'incident, affichés par-dessus l'écran de trajet pour que la caméra continue. */
-export default function IncidentOverlay({ state, remaining, profile, actions }: {
+export default function IncidentOverlay({ state, remaining, now, profile, actions }: {
   state: FlowState;
   remaining: number;
+  now: number;
   profile: DriverProfile;
   actions: Actions;
 }) {
@@ -27,7 +29,7 @@ export default function IncidentOverlay({ state, remaining, profile, actions }: 
     <Modal visible animationType="fade" statusBarTranslucent onRequestClose={() => {}}>
       {state.phase === 'severe' && <Countdown state={state} remaining={remaining} profile={profile} actions={actions} />}
       {state.phase === 'minor' && <MinorIncident state={state} profile={profile} actions={actions} />}
-      {state.phase === 'alert' && <AlertSent state={state} profile={profile} actions={actions} />}
+      {state.phase === 'alert' && <AlertSent state={state} now={now} profile={profile} actions={actions} />}
     </Modal>
   );
 }
@@ -89,6 +91,9 @@ function Countdown({ state, remaining, profile, actions }: {
         )}
 
         <Button label="Je vais bien" kind="primary" big disabled={state.busy || remaining === 0} onPress={actions.cancel} />
+        {!!profile.emergencyNumber && (
+          <Button label={`Appeler les secours (${profile.emergencyNumber})`} kind="danger" big onPress={actions.callEmergency} />
+        )}
         {!!state.error && <Text style={styles.notice}>{state.error}</Text>}
         {state.offline && (
           <Text style={[styles.notice, local.centerText]}>
@@ -170,24 +175,54 @@ function MinorIncident({ state, profile, actions }: {
   );
 }
 
-function AlertSent({ state, profile, actions }: {
+function phoneSmsText(state: FlowState, names: string) {
+  switch (state.phoneSms) {
+    case 'sending': return `Envoi d’un SMS à ${names} depuis ce téléphone…`;
+    case 'sent': return `SMS envoyé à ${names} depuis ce téléphone, avec votre position.`;
+    case 'partial': return 'SMS envoyé à une partie de vos contacts seulement.';
+    case 'failed': return 'Le téléphone n’a pas pu envoyer le SMS (pas de réseau ?).';
+    case 'unavailable': return 'SMS depuis le téléphone non autorisé : autorisez les SMS dans les paramètres de Witness.';
+    default: return '';
+  }
+}
+
+function AlertSent({ state, now, profile, actions }: {
   state: FlowState;
+  now: number;
   profile: DriverProfile;
   actions: Actions;
 }) {
   const sent = state.alertSentByServer;
   const names = profile.contacts.map(contact => contact.name).join(', ');
+  const phoneSms = phoneSmsText(state, names || 'vos contacts');
+  const autoCall = state.autoCall;
+  const callIn = autoCall.state === 'pending' ? Math.max(0, Math.ceil((autoCall.at - now) / 1000)) : 0;
+  const phoneSent = state.phoneSms === 'sent' || state.phoneSms === 'partial';
   return (
     <View style={[styles.screen, local.urgent]}>
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.header}>
-          <Text style={styles.title}>{sent ? 'Alerte envoyée' : 'Alerte non envoyée'}</Text>
+          <Text style={styles.title}>{sent || phoneSent ? 'Alerte envoyée' : 'Alerte non envoyée'}</Text>
           <Text style={styles.subtitle}>
             {sent
-              ? `${names || 'Vos contacts'} ont reçu un SMS avec votre position.`
-              : 'Pas de connexion : l’alerte n’a pas pu partir. Appelez les secours vous-même.'}
+              ? `Le serveur Witness a prévenu ${names || 'vos contacts'}.`
+              : phoneSent
+                ? 'Pas de connexion internet : l’alerte est partie par SMS depuis ce téléphone.'
+                : 'Pas de connexion : l’alerte n’a pas pu partir. Appelez les secours vous-même.'}
           </Text>
+          {!!phoneSms && <Text style={styles.text}>{phoneSms}</Text>}
         </View>
+        {autoCall.state === 'pending' && (
+          <Card>
+            <Text accessibilityRole="timer" style={styles.heading}>
+              Appel automatique de {autoCall.name} dans {callIn} s
+            </Text>
+            <Text style={styles.hint}>Sans réaction, le téléphone appelle ce contact sur haut-parleur.</Text>
+            <Button label="Je vais bien : annuler l’appel" kind="primary" big onPress={actions.cancelAutoCall} />
+          </Card>
+        )}
+        {autoCall.state === 'cancelled' && <Text style={styles.hint}>{autoCall.reason}</Text>}
+        {autoCall.state === 'done' && <Text style={styles.text}>Appel de {autoCall.name} lancé sur haut-parleur.</Text>}
         {state.priority === 'high' && (
           <Text style={styles.notice}>Priorité haute : un occupant ne réagissait pas.</Text>
         )}
@@ -196,7 +231,7 @@ function AlertSent({ state, profile, actions }: {
           kind="danger"
           big
           disabled={!profile.emergencyNumber}
-          onPress={actions.callEmergency}
+          onPress={() => { actions.cancelAutoCall(); actions.callEmergency(); }}
         />
         <Button label="Fermer" onPress={actions.closeAlert} />
       </ScrollView>
