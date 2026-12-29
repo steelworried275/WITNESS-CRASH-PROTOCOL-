@@ -187,7 +187,7 @@ const smsLabel: Record<SmsStatus, string> = {
   sent: 'envoyé',
   delivered: 'reçu ✓',
   undelivered: 'envoyé, non remis',
-  failed: 'échec',
+  failed: 'échec (réseau ou crédit)',
 };
 
 function AlertSent({ state, profile, actions }: {

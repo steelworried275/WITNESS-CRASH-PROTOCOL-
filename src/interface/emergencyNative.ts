@@ -42,6 +42,11 @@ export function canCall() {
 
 const wait = (ms: number) => new Promise(done => setTimeout(done, ms));
 
+/** Un SMS est réessayé seulement si le téléphone n'avait pas de réseau. */
+export function shouldRetrySms(error: unknown) {
+  return (error as { code?: string } | null)?.code === 'ERR_SMS_NO_SERVICE';
+}
+
 /**
  * Envoie un SMS à chaque numéro, en réessayant automatiquement (pas de réseau, mode avion…),
  * puis suit l'accusé de réception. `onStatus` reçoit l'état de chaque numéro au fil de l'eau.
@@ -73,8 +78,9 @@ export async function sendSmsReliably(
         await engine.sendSms(number, text, id);
         onStatus(number, 'sent');
         return;
-      } catch {
-        // Nouvel essai après la pause suivante.
+      } catch (error) {
+        // Réessayer seulement sans réseau ; un refus de l'opérateur (crédit épuisé…) est définitif.
+        if (!shouldRetrySms(error)) break;
       }
     }
     subscription.remove();
